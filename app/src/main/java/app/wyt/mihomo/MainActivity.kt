@@ -59,6 +59,9 @@ class MainActivity : Activity() {
     private var appPickerButton: Button? = null
     private lateinit var connectionProgress: ProgressBar
     private lateinit var connectionStatus: TextView
+    private lateinit var vpnToggleButton: Button
+    private var isVpnConnected = false
+    private var isVpnBusy = false
     private lateinit var logOutput: TextView
     private var serviceReceiverRegistered = false
     @Volatile private var launchableAppsCache: List<LaunchableApp>? = null
@@ -66,8 +69,16 @@ class MainActivity : Activity() {
     private val serviceReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
-                Intents.ACTION_CLASH_STARTED -> setConnectionState("Служба Mihomo запущена", false)
-                Intents.ACTION_CLASH_STOPPED -> setConnectionState("VPN остановлен", false)
+                Intents.ACTION_CLASH_STARTED -> {
+                    isVpnConnected = true
+                    prefs.edit().putBoolean("vpn_connected", true).apply()
+                    setConnectionState("VPN подключён", false)
+                }
+                Intents.ACTION_CLASH_STOPPED -> {
+                    isVpnConnected = false
+                    prefs.edit().putBoolean("vpn_connected", false).apply()
+                    setConnectionState("VPN остановлен", false)
+                }
             }
         }
     }
@@ -97,15 +108,46 @@ class MainActivity : Activity() {
         })
         page.addView(header)
 
-        val import = actionButton("＋  Импорт YAML", ACCENT) { openPicker() }
-        page.addView(import, matchWrap())
-        val vpnActions = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(8), 0, 0)
+        isVpnConnected = prefs.getBoolean("vpn_connected", false)
+        val vpnControl = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(0, dp(4), 0, dp(12))
         }
-        vpnActions.addView(actionButton("Запустить VpnService", CARD_LIGHT) { requestVpnService() }, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(8) })
-        vpnActions.addView(actionButton("Остановить", DANGER_BG, DANGER) { stopVpnService() }, LinearLayout.LayoutParams(0, dp(48), 1f))
-        page.addView(vpnActions, matchWrap())
+        vpnToggleButton = Button(this).apply {
+            text = "⏻"
+            textSize = 42f
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            minWidth = 0
+            minHeight = 0
+            setPadding(0, 0, 0, dp(5))
+            background = oval(if (isVpnConnected) DANGER_BG else ACCENT)
+            elevation = dp(5).toFloat()
+            contentDescription = if (isVpnConnected) "Отключить VPN" else "Подключить VPN"
+            setOnClickListener {
+                if (isVpnBusy) return@setOnClickListener
+                if (isVpnConnected) stopVpnService() else requestVpnService()
+            }
+        }
+        vpnControl.addView(vpnToggleButton, LinearLayout.LayoutParams(dp(104), dp(104)))
+        vpnControl.addView(label(
+            if (isVpnConnected) "ПОДКЛЮЧЕНО" else "ОТКЛЮЧЕНО",
+            11f, if (isVpnConnected) SUCCESS else MUTED, true
+        ).apply {
+            tag = "vpn-toggle-caption"
+            letterSpacing = 0.12f
+            setPadding(0, dp(8), 0, 0)
+        })
+        page.addView(vpnControl, matchWrap())
+
+        val import = actionButton("＋  Импорт YAML", ACCENT) { openPicker() }
+        page.addView(import, LinearLayout.LayoutParams(-1, dp(48)).apply {
+            topMargin = dp(4)
+            bottomMargin = dp(4)
+        })
         connectionStatus = label("VPN не запущен", 12f, MUTED).apply {
             setPadding(0, dp(10), 0, dp(4))
         }
@@ -159,6 +201,39 @@ class MainActivity : Activity() {
             connectionStatus.text = message
             connectionStatus.setTextColor(if (loading) ACCENT else MUTED)
             connectionProgress.visibility = if (loading) View.VISIBLE else View.GONE
+            isVpnBusy = loading
+            updateVpnToggle()
+        }
+    }
+
+    private fun updateVpnToggle() {
+        if (!::vpnToggleButton.isInitialized) return
+        vpnToggleButton.isEnabled = !isVpnBusy
+        vpnToggleButton.alpha = if (isVpnBusy) 0.65f else 1f
+        vpnToggleButton.background = oval(
+            when {
+                isVpnBusy -> CARD_LIGHT
+                isVpnConnected -> DANGER_BG
+                else -> ACCENT
+            }
+        )
+        vpnToggleButton.contentDescription = when {
+            isVpnBusy -> "VPN выполняет операцию"
+            isVpnConnected -> "Отключить VPN"
+            else -> "Подключить VPN"
+        }
+        val caption = (vpnToggleButton.parent as? LinearLayout)?.getChildAt(1) as? TextView
+        caption?.apply {
+            text = when {
+                isVpnBusy -> "ПОДОЖДИ…"
+                isVpnConnected -> "ПОДКЛЮЧЕНО"
+                else -> "ОТКЛЮЧЕНО"
+            }
+            setTextColor(when {
+                isVpnBusy -> ACCENT
+                isVpnConnected -> SUCCESS
+                else -> MUTED
+            })
         }
     }
 
@@ -319,8 +394,8 @@ class MainActivity : Activity() {
     }
 
     private fun stopVpnService() {
+        setConnectionState("Остановка VPN…", true)
         sendBroadcast(Intent(Intents.ACTION_CLASH_REQUEST_STOP).setPackage(packageName))
-        setConnectionState("Команда остановки отправлена", false)
         Toast.makeText(this, "Команда остановки передана VPN-службе Mihomo", Toast.LENGTH_LONG).show()
     }
     private data class LaunchableApp(
@@ -797,6 +872,11 @@ class MainActivity : Activity() {
     private fun rounded(color: Int, radius: Int) = GradientDrawable().apply {
         setColor(color)
         cornerRadius = dp(radius).toFloat()
+    }
+
+    private fun oval(color: Int) = GradientDrawable().apply {
+        shape = GradientDrawable.OVAL
+        setColor(color)
     }
 
     private fun matchWrap() = LinearLayout.LayoutParams(-1, -2)
