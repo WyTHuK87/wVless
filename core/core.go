@@ -14,26 +14,41 @@ func Start(profile []byte, home string, fd int) error {
 	if err := yaml.Unmarshal(profile, &cfg); err != nil {
 		return err
 	}
-	cfg["tun"] = map[string]any{
-		"enable":                true,
-		"stack":                 "gvisor",
-		"file-descriptor":       fd,
-		"mtu":                   1500,
-		"auto-route":            false,
-		"auto-detect-interface": false,
-		"dns-hijack":            []string{"0.0.0.0:53"},
+
+	// Preserve user TUN settings where possible, but Android owns the interface
+	// and routes, so Mihomo must consume the descriptor without auto-routing.
+	tun, ok := cfg["tun"].(map[string]any)
+	if !ok {
+		tun = map[string]any{}
 	}
+	tun["enable"] = true
+	tun["stack"] = "gvisor"
+	tun["file-descriptor"] = fd
+	tun["mtu"] = 1500
+	tun["auto-route"] = false
+	tun["auto-detect-interface"] = false
+	tun["dns-hijack"] = []string{"0.0.0.0:53"}
+	cfg["tun"] = tun
+
+	// Android's virtual DNS address is deliberately outside Mihomo's fake-IP
+	// pool. The TUN interface itself uses 172.19.0.1/30.
 	dns, ok := cfg["dns"].(map[string]any)
-	if !ok || dns["enable"] != true {
-		dns = map[string]any{
-			"enable":        true,
-			"enhanced-mode": "fake-ip",
-			"nameserver":    []string{"https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"},
+	if !ok {
+		dns = map[string]any{}
+	}
+	dns["enable"] = true
+	if _, exists := dns["enhanced-mode"]; !exists {
+		dns["enhanced-mode"] = "fake-ip"
+	}
+	if _, exists := dns["nameserver"]; !exists {
+		dns["nameserver"] = []string{
+			"https://1.1.1.1/dns-query",
+			"https://8.8.8.8/dns-query",
 		}
 	}
-	// Mihomo derives the TUN address from this range; it must match the VpnService address.
 	dns["fake-ip-range"] = "198.18.0.1/16"
 	cfg["dns"] = dns
+
 	cfg["ipv6"] = false
 	cfg["allow-lan"] = false
 	cfg["find-process-mode"] = "off"
@@ -49,7 +64,7 @@ func Start(profile []byte, home string, fd int) error {
 	return hub.Parse(out)
 }
 
-// Stop shuts the core down.
+// Stop shuts the core down and releases its listeners, including the TUN listener.
 func Stop() {
 	executor.Shutdown()
 }
