@@ -1,16 +1,33 @@
 package app.wyt.mihomo
 
+import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.NotificationManager
 import android.content.Intent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.IntentFilter
+import android.content.ClipboardManager
+import android.content.ClipData
+import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
 import android.graphics.Color
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.net.VpnService
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.Bundle
+import android.provider.Settings
+import android.provider.OpenableColumns
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.Gravity
@@ -18,11 +35,22 @@ import android.view.View
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import com.github.kr328.clash.common.constants.Intents
+import com.github.kr328.clash.service.ProfileManager
+import com.github.kr328.clash.service.TunService
+import com.github.kr328.clash.service.model.AccessControlMode
+import com.github.kr328.clash.service.model.Profile
+import com.github.kr328.clash.service.store.ServiceStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import java.util.UUID
 import org.yaml.snakeyaml.LoaderOptions
 import org.yaml.snakeyaml.Yaml
 import org.yaml.snakeyaml.constructor.SafeConstructor
@@ -38,9 +66,35 @@ class MainActivity : Activity() {
     private lateinit var detailPanel: LinearLayout
     private var selectedProfile: File? = null
     private var appPickerButton: Button? = null
+    private lateinit var connectionProgress: ProgressBar
+    private lateinit var connectionStatus: TextView
+    private lateinit var vpnToggleButton: FrameLayout
+    private var isVpnConnected = false
+    private var isVpnBusy = false
+    private lateinit var logOutput: TextView
+    private var serviceReceiverRegistered = false
+    @Volatile private var launchableAppsCache: List<LaunchableApp>? = null
+
+    private val serviceReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intents.ACTION_CLASH_STARTED -> {
+                    isVpnConnected = true
+                    prefs.edit().putBoolean("vpn_connected", true).apply()
+                    setConnectionState("VPN подключён", false)
+                }
+                Intents.ACTION_CLASH_STOPPED -> {
+                    isVpnConnected = false
+                    prefs.edit().putBoolean("vpn_connected", false).apply()
+                    setConnectionState("VPN остановлен", false)
+                }
+            }
+        }
+    }
 
     private val profileDir: File by lazy { File(filesDir, "profiles").apply { mkdirs() } }
     private val prefs by lazy { getSharedPreferences("wyt_mihomo", MODE_PRIVATE) }
+    private val upstreamProfiles by lazy { ProfileManager(applicationContext) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -63,15 +117,52 @@ class MainActivity : Activity() {
         })
         page.addView(header)
 
-        val import = actionButton("＋  Импорт YAML", ACCENT) { openPicker() }
-        page.addView(import, matchWrap())
-        val vpnActions = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(8), 0, 0)
+        isVpnConnected = prefs.getBoolean("vpn_connected", false)
+        val vpnControl = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(0, dp(4), 0, dp(12))
         }
-        vpnActions.addView(actionButton("Запустить VpnService", CARD_LIGHT) { requestVpnService() }, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(8) })
-        vpnActions.addView(actionButton("Остановить", DANGER_BG, DANGER) { stopVpnService() }, LinearLayout.LayoutParams(0, dp(48), 1f))
-        page.addView(vpnActions, matchWrap())
+        vpnToggleButton = FrameLayout(this).apply {
+            background = oval(if (isVpnConnected) DANGER_BG else ACCENT)
+            elevation = dp(5).toFloat()
+            contentDescription = if (isVpnConnected) "Отключить VPN" else "Подключить VPN"
+            addView(ImageView(this@MainActivity).apply {
+                setImageDrawable(powerIconDrawable())
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                isClickable = false
+                isFocusable = false
+            }, FrameLayout.LayoutParams(dp(58), dp(58), Gravity.CENTER))
+            setOnClickListener {
+                if (isVpnBusy) return@setOnClickListener
+                if (isVpnConnected) stopVpnService() else requestVpnService()
+            }
+        }
+        vpnControl.addView(vpnToggleButton, LinearLayout.LayoutParams(dp(177), dp(177)))
+        vpnControl.addView(label(
+            if (isVpnConnected) "ПОДКЛЮЧЕНО" else "ОТКЛЮЧЕНО",
+            11f, if (isVpnConnected) SUCCESS else MUTED, true
+        ).apply {
+            tag = "vpn-toggle-caption"
+            letterSpacing = 0.12f
+            setPadding(0, dp(8), 0, 0)
+        })
+        page.addView(vpnControl, matchWrap())
+
+        val import = actionButton("＋  Импорт YAML", ACCENT) { openPicker() }
+        page.addView(import, LinearLayout.LayoutParams(-1, dp(48)).apply {
+            topMargin = dp(4)
+            bottomMargin = dp(4)
+        })
+        connectionStatus = label("VPN не запущен", 12f, MUTED).apply {
+            setPadding(0, dp(10), 0, dp(4))
+        }
+        page.addView(connectionStatus)
+        connectionProgress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            isIndeterminate = true
+            visibility = View.GONE
+        }
+        page.addView(connectionProgress, LinearLayout.LayoutParams(-1, dp(4)))
         appPickerButton = actionButton("Приложения  •  ${selectedPackages().size}", CARD_LIGHT) { showAppPicker() }
         page.addView(appPickerButton, LinearLayout.LayoutParams(-1, dp(46)).apply { topMargin = dp(8) })
         page.addView(label("МОИ ПРОФИЛИ", 11f, MUTED, true).apply {
@@ -84,33 +175,245 @@ class MainActivity : Activity() {
         profileList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         detailPanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         content.addView(profileList)
-        content.addView(detailPanel)
         scroll.addView(content)
         page.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
 
-        page.addView(label(
-            "VpnService и системное разрешение подключены. Движок Mihomo и передача трафика пока не интегрированы.",
-            11f, MUTED
-        ).apply { setPadding(0, dp(12), 0, 0) })
         setContentView(page)
         refreshProfiles()
+        val filter = IntentFilter().apply {
+            addAction(Intents.ACTION_CLASH_STARTED)
+            addAction(Intents.ACTION_CLASH_STOPPED)
+        }
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(serviceReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("DEPRECATION")
+            registerReceiver(serviceReceiver, filter)
+        }
+        serviceReceiverRegistered = true
+    }
+
+    override fun onDestroy() {
+        if (serviceReceiverRegistered) unregisterReceiver(serviceReceiver)
+        super.onDestroy()
+    }
+
+    private fun setConnectionState(message: String, loading: Boolean) {
+        runOnUiThread {
+            connectionStatus.text = message
+            connectionStatus.setTextColor(if (loading) ACCENT else MUTED)
+            connectionProgress.visibility = if (loading) View.VISIBLE else View.GONE
+            isVpnBusy = loading
+            updateVpnToggle()
+        }
+    }
+
+    private fun updateVpnToggle() {
+        if (!::vpnToggleButton.isInitialized) return
+        vpnToggleButton.isEnabled = !isVpnBusy
+        vpnToggleButton.alpha = if (isVpnBusy) 0.65f else 1f
+        vpnToggleButton.background = oval(
+            when {
+                isVpnBusy -> CARD_LIGHT
+                isVpnConnected -> DANGER_BG
+                else -> ACCENT
+            }
+        )
+        vpnToggleButton.contentDescription = when {
+            isVpnBusy -> "VPN выполняет операцию"
+            isVpnConnected -> "Отключить VPN"
+            else -> "Подключить VPN"
+        }
+        val caption = (vpnToggleButton.parent as? LinearLayout)?.getChildAt(1) as? TextView
+        caption?.apply {
+            text = when {
+                isVpnBusy -> "ПОДОЖДИ…"
+                isVpnConnected -> "ПОДКЛЮЧЕНО"
+                else -> "ОТКЛЮЧЕНО"
+            }
+            setTextColor(when {
+                isVpnBusy -> ACCENT
+                isVpnConnected -> SUCCESS
+                else -> MUTED
+            })
+        }
     }
 
     private fun requestVpnService() {
+        setConnectionState("Проверка разрешений Android…", true)
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(
+                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                REQUEST_NOTIFICATIONS
+            )
+            return
+        }
+        if (!notificationsCanAppear()) {
+            showNotificationSettingsDialog()
+            setConnectionState("Включи уведомления WyT Mihomo в настройках Android", false)
+            return
+        }
+        requestVpnPermission()
+    }
+
+    private fun notificationsCanAppear(): Boolean {
+        val manager = getSystemService(NotificationManager::class.java)
+        if (!manager.areNotificationsEnabled()) return false
+        if (Build.VERSION.SDK_INT >= 26) {
+            val channel = manager.getNotificationChannel("clash_status_channel")
+            if (channel != null && channel.importance == NotificationManager.IMPORTANCE_NONE) {
+                return false
+            }
+        }
+        return true
+    }
+
+    private fun showNotificationSettingsDialog() {
+        AlertDialog.Builder(this)
+            .setTitle("Уведомления отключены")
+            .setMessage("Android скрывает уведомление VPN, пока уведомления приложения или канал Clash не разрешены. Включи их, затем снова нажми «Подключить».")
+            .setNegativeButton("Не сейчас", null)
+            .setPositiveButton("Настройки") { _, _ ->
+                val manager = getSystemService(NotificationManager::class.java)
+                val channel = if (Build.VERSION.SDK_INT >= 26) {
+                    manager.getNotificationChannel("clash_status_channel")
+                } else null
+                val settingsIntent = if (
+                    Build.VERSION.SDK_INT >= 26 &&
+                    channel != null &&
+                    channel.importance == NotificationManager.IMPORTANCE_NONE
+                ) {
+                    Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                        .putExtra(Settings.EXTRA_CHANNEL_ID, "clash_status_channel")
+                } else if (Build.VERSION.SDK_INT >= 26) {
+                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                } else {
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+                }
+                runCatching { startActivity(settingsIntent) }
+                    .onFailure {
+                        startActivity(
+                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+                        )
+                    }
+            }
+            .show()
+    }
+
+    private fun requestVpnPermission() {
+        setConnectionState("Ожидание разрешения VPN…", true)
         val consent = VpnService.prepare(this)
         if (consent != null) startActivityForResult(consent, REQUEST_VPN) else startVpnService()
     }
 
+    @Deprecated("Deprecated in Android API")
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQUEST_NOTIFICATIONS) {
+            val granted = grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
+            if (granted && notificationsCanAppear()) {
+                requestVpnPermission()
+            } else {
+                setConnectionState("Разреши уведомления, чтобы VPN отображался в шторке", false)
+                showNotificationSettingsDialog()
+            }
+        }
+    }
+
     private fun startVpnService() {
-        val intent = Intent(this, MihomoVpnService::class.java).apply { action = MihomoVpnService.ACTION_START }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent) else startService(intent)
-        Toast.makeText(this, "VpnService запущена. Туннель пока не подключён.", Toast.LENGTH_LONG).show()
+        val file = selectedProfile
+        if (file == null || !file.isFile) {
+            setConnectionState("Сначала выбери YAML-профиль", false)
+            Toast.makeText(this, "Сначала выбери YAML-профиль", Toast.LENGTH_LONG).show()
+            return
+        }
+
+        setConnectionState("Подготовка профиля Mihomo…", true)
+        Thread({
+            try {
+                runBlocking(Dispatchers.IO) {
+                    val mappingKey = "upstream_profile_${file.name}"
+                    prefs.getString(mappingKey, null)?.let { previous ->
+                        runCatching { upstreamProfiles.delete(UUID.fromString(previous)) }
+                    }
+
+                    val uuid = upstreamProfiles.create(Profile.Type.File, file.nameWithoutExtension, "")
+                    val config = File(filesDir, "pending/$uuid/config.yaml")
+                    check(config.parentFile?.isDirectory == true) { "Не создан каталог профиля Mihomo" }
+                    config.writeText(file.readText(Charsets.UTF_8), Charsets.UTF_8)
+
+                    upstreamProfiles.commit(uuid)
+                    val imported = upstreamProfiles.queryByUUID(uuid)
+                        ?: error("Mihomo не сохранил импортированный профиль")
+                    upstreamProfiles.setActive(imported)
+
+                    val selected = selectedPackages()
+                    ServiceStore(this@MainActivity).apply {
+                        accessControlPackages = selected
+                        accessControlMode = if (selected.isEmpty()) {
+                            AccessControlMode.AcceptAll
+                        } else {
+                            AccessControlMode.AcceptSelected
+                        }
+                    }
+                    prefs.edit().putString(mappingKey, uuid.toString()).apply()
+                }
+
+                runOnUiThread { setConnectionState("Запуск VPN-службы…", true) }
+                val service = Intent(this, TunService::class.java)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    startForegroundService(service)
+                } else {
+                    startService(service)
+                }
+                runOnUiThread {
+                    setConnectionState("Команда запуска отправлена. Ожидание ответа службы…", true)
+                    Toast.makeText(
+                        this,
+                        "Профиль передан оригинальной VPN-службе Mihomo",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    setConnectionState("Ошибка запуска: ${e.message ?: "неизвестная ошибка"}", false)
+                    Toast.makeText(
+                        this,
+                        "Не удалось подготовить профиль: ${e.message}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }, "wyt-profile-prepare").start()
     }
 
     private fun stopVpnService() {
-        val intent = Intent(this, MihomoVpnService::class.java).apply { action = MihomoVpnService.ACTION_STOP }
-        startService(intent)
-        Toast.makeText(this, "VpnService остановлена", Toast.LENGTH_SHORT).show()
+        setConnectionState("Остановка VPN…", true)
+        sendBroadcast(Intent(Intents.ACTION_CLASH_REQUEST_STOP).setPackage(packageName))
+
+        // Fallback на случай, если внутренний stop-broadcast не дошёл до CloseModule.
+        Handler(Looper.getMainLooper()).postDelayed({
+            if (isVpnBusy && isVpnConnected) {
+                stopService(Intent(this, TunService::class.java))
+                Handler(Looper.getMainLooper()).postDelayed({
+                    if (isVpnBusy) {
+                        isVpnConnected = false
+                        prefs.edit().putBoolean("vpn_connected", false).apply()
+                        setConnectionState("VPN остановлен", false)
+                    }
+                }, 2500)
+            }
+        }, 2500)
+
+        Toast.makeText(this, "Остановка VPN запрошена", Toast.LENGTH_SHORT).show()
     }
     private data class LaunchableApp(
         val packageName: String,
@@ -144,7 +447,6 @@ class MainActivity : Activity() {
     }
 
     private fun showAppPicker() {
-        val apps = loadLaunchableApps()
         val workingSelection = selectedPackages()
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -164,6 +466,17 @@ class MainActivity : Activity() {
             setPadding(0, dp(10), 0, dp(8))
         }
         root.addView(counter)
+        val loading = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(12), 0, dp(12))
+        }
+        val spinner = ProgressBar(this)
+        loading.addView(spinner, LinearLayout.LayoutParams(dp(24), dp(24)).apply {
+            marginEnd = dp(10)
+        })
+        loading.addView(label("Загружаю приложения…", 13f, MUTED))
+        root.addView(loading)
         val rows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val scroll = ScrollView(this).apply {
             isFillViewport = true
@@ -171,7 +484,11 @@ class MainActivity : Activity() {
         }
         root.addView(scroll, LinearLayout.LayoutParams(-1, dp(390)))
 
+        var apps: List<LaunchableApp> = emptyList()
+        var appsLoaded = false
+
         fun renderRows(query: String) {
+            if (!appsLoaded) return
             rows.removeAllViews()
             val filtered = apps.filter {
                 it.title.contains(query, ignoreCase = true) ||
@@ -181,6 +498,7 @@ class MainActivity : Activity() {
                 rows.addView(label("Приложения не найдены", 13f, MUTED).apply {
                     setPadding(dp(4), dp(18), dp(4), dp(18))
                 })
+                return
             }
             filtered.forEach { app ->
                 val row = LinearLayout(this).apply {
@@ -213,8 +531,8 @@ class MainActivity : Activity() {
                 row.addView(check)
                 row.setOnClickListener { check.isChecked = !check.isChecked }
                 rows.addView(row)
-                val divider = View(this).apply { setBackgroundColor(CARD_LIGHT) }
-                rows.addView(divider, LinearLayout.LayoutParams(-1, dp(1)))
+                rows.addView(View(this).apply { setBackgroundColor(CARD_LIGHT) },
+                    LinearLayout.LayoutParams(-1, dp(1)))
             }
         }
 
@@ -225,7 +543,6 @@ class MainActivity : Activity() {
             }
             override fun afterTextChanged(s: Editable?) = Unit
         })
-        renderRows("")
 
         val dialog = AlertDialog.Builder(this)
             .setTitle("Выбор приложений")
@@ -238,6 +555,19 @@ class MainActivity : Activity() {
             }
             .create()
         dialog.show()
+
+        Thread({
+            val loaded = launchableAppsCache ?: synchronized(this) {
+                launchableAppsCache ?: loadLaunchableApps().also { launchableAppsCache = it }
+            }
+            runOnUiThread {
+                if (!dialog.isShowing) return@runOnUiThread
+                apps = loaded
+                appsLoaded = true
+                loading.visibility = View.GONE
+                renderRows(search.text?.toString().orEmpty())
+            }
+        }, "wyt-app-list-loader").start()
     }
 
     private fun openPicker() {
@@ -253,7 +583,10 @@ class MainActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == REQUEST_VPN) {
             if (resultCode == RESULT_OK) startVpnService()
-            else Toast.makeText(this, "Разрешение VPN не выдано", Toast.LENGTH_SHORT).show()
+            else {
+                setConnectionState("Разрешение VPN не выдано", false)
+                Toast.makeText(this, "Разрешение VPN не выдано", Toast.LENGTH_SHORT).show()
+            }
             return
         }
         if (requestCode != REQUEST_OPEN || resultCode != RESULT_OK) return
@@ -265,14 +598,21 @@ class MainActivity : Activity() {
             require(bytes.size <= MAX_CONFIG_BYTES) { "Файл больше 2 МБ" }
             val yamlText = bytes.toString(Charsets.UTF_8)
             val parsed = parseConfig(yamlText)
-            val sourceName = (uri.lastPathSegment ?: "profile")
-                .substringAfterLast('/')
+            val displayName = queryDisplayName(uri)
+            val sourceName = (displayName
+                ?: Uri.decode(uri.lastPathSegment ?: "profile").substringAfterLast('/'))
                 .substringBeforeLast('.', "profile")
                 .replace(Regex("[^A-Za-zА-Яа-яЁё0-9 _.-]"), "_")
                 .trim()
                 .take(48)
                 .ifBlank { "Профиль" }
-            val target = File(profileDir, "profile_${System.currentTimeMillis()}.yaml")
+            val baseFileName = sourceName
+            var target = File(profileDir, "$baseFileName.yaml")
+            var suffix = 2
+            while (target.exists()) {
+                target = File(profileDir, "$baseFileName ($suffix).yaml")
+                suffix++
+            }
             target.writeText(yamlText, Charsets.UTF_8)
             prefs.edit().putString("selected_profile", target.name).apply()
             selectedProfile = target
@@ -281,6 +621,42 @@ class MainActivity : Activity() {
         } catch (e: Exception) {
             showImportError(e)
         }
+    }
+
+    private fun queryDisplayName(uri: Uri): String? {
+        return contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (index >= 0) cursor.getString(index)?.takeIf { it.isNotBlank() } else null
+                } else null
+            }
+    }
+
+    private fun powerIconDrawable(): Drawable = object : Drawable() {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.STROKE
+            strokeWidth = dp(4).toFloat()
+            strokeCap = Paint.Cap.ROUND
+        }
+
+        override fun draw(canvas: Canvas) {
+            val b = bounds
+            val side = minOf(b.width(), b.height()).toFloat()
+            val cx = b.exactCenterX()
+            val cy = b.exactCenterY()
+            val radius = side * 0.34f
+            canvas.drawArc(RectF(cx - radius, cy - radius, cx + radius, cy + radius), 135f, 270f, false, paint)
+            canvas.drawLine(cx, cy - side * 0.43f, cx, cy + side * 0.02f, paint)
+        }
+
+        override fun setAlpha(alpha: Int) { paint.alpha = alpha }
+        override fun setColorFilter(colorFilter: android.graphics.ColorFilter?) { paint.colorFilter = colorFilter }
+        @Deprecated("Deprecated in Android API")
+        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+        override fun getIntrinsicWidth(): Int = dp(44)
+        override fun getIntrinsicHeight(): Int = dp(44)
     }
 
     private fun parseConfig(text: String): Map<*, *> {
@@ -359,14 +735,6 @@ class MainActivity : Activity() {
             box.addView(label("YAML синтаксически корректен", 16f, SUCCESS, true)
                 .apply { setPadding(0, dp(8), 0, dp(10)) })
             box.addView(label(report, 13f, TEXT))
-            box.addView(label("ВЕРХНЕУРОВНЕВЫЕ ПОЛЯ", 11f, MUTED, true)
-                .apply { setPadding(0, dp(18), 0, dp(8)) })
-            val keys = config.keys.map { it.toString() }.sorted()
-            box.addView(label(keys.joinToString("   •   ").ifBlank { "Нет полей" }, 12f, TEXT))
-            box.addView(label("ФРАГМЕНТ YAML", 11f, MUTED, true)
-                .apply { setPadding(0, dp(18), 0, dp(8)) })
-            val preview = text.lineSequence().take(24).joinToString("\n")
-            box.addView(label(preview, 11f, MUTED).apply { typeface = Typeface.MONOSPACE })
             val actions = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 setPadding(0, dp(16), 0, 0)
@@ -417,6 +785,63 @@ class MainActivity : Activity() {
         return out.toString().trim()
     }
 
+    private fun logcatCard(): View {
+        val box = card()
+        box.addView(label("ЖУРНАЛ ПРИЛОЖЕНИЯ", 11f, MUTED, true))
+        box.addView(label("Последние сообщения logcat процессов приложения", 12f, MUTED)
+            .apply { setPadding(0, dp(5), 0, dp(10)) })
+        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        actions.addView(actionButton("Обновить", CARD_LIGHT) { refreshLogcat() },
+            LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginEnd = dp(8) })
+        actions.addView(actionButton("Копировать", CARD_LIGHT) { copyLogcat() },
+            LinearLayout.LayoutParams(0, dp(44), 1f))
+        box.addView(actions)
+        logOutput = label("Нажми «Обновить», чтобы получить журнал.", 10f, MUTED).apply {
+            typeface = Typeface.MONOSPACE
+            setTextIsSelectable(true)
+            setPadding(0, dp(12), 0, 0)
+        }
+        val logScroll = ScrollView(this).apply {
+            isFillViewport = false
+            addView(logOutput)
+        }
+        box.addView(logScroll, LinearLayout.LayoutParams(-1, dp(220)))
+        return box
+    }
+
+    private fun readLogcat(): String {
+        return try {
+            val process = ProcessBuilder("logcat", "-d", "-v", "threadtime", "-t", "500")
+                .redirectErrorStream(true)
+                .start()
+            val output = process.inputStream.bufferedReader().use { it.readText() }
+            process.waitFor()
+            output.takeLast(50_000).ifBlank { "Logcat пуст. Проверь, что приложение уже запускало VPN." }
+        } catch (e: Exception) {
+            "Не удалось прочитать logcat: ${e.message ?: e.javaClass.simpleName}"
+        }
+    }
+
+    private fun refreshLogcat() {
+        logOutput.text = "Чтение журнала…"
+        Thread({
+            val logs = readLogcat()
+            runOnUiThread { logOutput.text = logs }
+        }, "wyt-logcat-reader").start()
+    }
+
+    private fun copyLogcat() {
+        val current = logOutput.text?.toString().orEmpty()
+        if (current.isBlank() || current.startsWith("Нажми «Обновить»")) {
+            refreshLogcat()
+            Toast.makeText(this, "Сначала обновляю журнал. Нажми «Копировать» ещё раз.", Toast.LENGTH_LONG).show()
+            return
+        }
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("wVless logcat", current))
+        Toast.makeText(this, "Журнал скопирован", Toast.LENGTH_SHORT).show()
+    }
+
     private fun shareProfile(file: File) {
         val send = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
@@ -428,8 +853,19 @@ class MainActivity : Activity() {
 
     private fun deleteProfile(file: File) {
         file.delete()
+        val mappingKey = "upstream_profile_${file.name}"
+        val upstreamId = prefs.getString(mappingKey, null)
+        prefs.edit().remove(mappingKey).remove("selected_profile").apply()
+        if (upstreamId != null) {
+            Thread({
+                runCatching {
+                    runBlocking(Dispatchers.IO) {
+                        upstreamProfiles.delete(UUID.fromString(upstreamId))
+                    }
+                }
+            }, "wyt-profile-delete").start()
+        }
         selectedProfile = null
-        prefs.edit().remove("selected_profile").apply()
         refreshProfiles()
         Toast.makeText(this, "Профиль удалён", Toast.LENGTH_SHORT).show()
     }
@@ -492,6 +928,11 @@ class MainActivity : Activity() {
         cornerRadius = dp(radius).toFloat()
     }
 
+    private fun oval(color: Int) = GradientDrawable().apply {
+        shape = GradientDrawable.OVAL
+        setColor(color)
+    }
+
     private fun matchWrap() = LinearLayout.LayoutParams(-1, -2)
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
     private fun formatBytes(bytes: Long): String =
@@ -500,6 +941,7 @@ class MainActivity : Activity() {
     companion object {
         private const val REQUEST_OPEN = 41
         private const val REQUEST_VPN = 42
+        private const val REQUEST_NOTIFICATIONS = 43
         private const val MAX_CONFIG_BYTES = 2 * 1024 * 1024
         private val BG = Color.rgb(13, 17, 25)
         private val CARD = Color.rgb(25, 32, 44)

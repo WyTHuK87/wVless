@@ -1,0 +1,3 @@
+[submodule "vendor/ClashMetaForAndroid"]
+    path = vendor/ClashMetaForAndroid
+    url = https://github.com/MetaCubeX/ClashMetaForAndroid.git

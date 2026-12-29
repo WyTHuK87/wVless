@@ -1,42 +1,79 @@
-name: WyT Mihomo Config Android
+name: WyT Mihomo Android
+
 on:
   push:
-    branches: [main, mihomo-core]
+    branches: [main, mihomo-core, fix/tun-address-and-lifecycle]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
+
 permissions:
   contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: "1"
+      JAVA_TOOL_OPTIONS: "-XX:ActiveProcessorCount=2"
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: "21"
+
       - uses: actions/setup-go@v5
         with:
-          go-version: stable
-          cache: false
-      - name: Build Mihomo core
-        working-directory: core
+          go-version: "1.24"
+          cache: true
+
+      - name: Install Android SDK packages
         run: |
-          go mod tidy
-          go get golang.org/x/mobile/bind@latest
-          go install golang.org/x/mobile/cmd/gomobile golang.org/x/mobile/cmd/gobind
-          export PATH="$PATH:$(go env GOPATH)/bin"
-          mkdir -p ../app/libs
-          gomobile bind -target=android/arm64,android/arm -androidapi 24 \
-            -javapkg=app.wyt -tags with_gvisor -trimpath \
-            -ldflags="-s -w -extldflags=-Wl,-z,max-page-size=16384" \
-            -o ../app/libs/core.aar .
+          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n 1)"
+          test -x "$SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses
+          "$SDKMANAGER" "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;29.0.14206865" "cmake;3.22.1"
+
+      - name: Patch upstream CMake detached-checkout handling
+        run: bash scripts/patch-upstream-cmake.sh
+
+      - name: Handle Android VPN revocation in upstream service
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          path = Path("vendor/ClashMetaForAndroid/service/src/main/java/com/github/kr328/clash/service/TunService.kt")
+          source = path.read_text()
+          anchor = "    override fun onDestroy() {"
+          patch = """    override fun onRevoke() {
+              reason = "VPN permission revoked"
+              TunModule.requestStop()
+              stopSelf()
+              super.onRevoke()
+          }
+
+          """
+          if "override fun onRevoke()" not in source:
+              if source.count(anchor) != 1:
+                  raise SystemExit("Cannot safely locate TunService.onDestroy()")
+              source = source.replace(anchor, patch + anchor, 1)
+              path.write_text(source)
+          PY
+
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: "8.13"
-      - name: Build debug APK
-        run: gradle assembleDebug
+          gradle-version: "8.10.2"
+          cache-read-only: false
+
+      - name: Build signed-config Release APK (debug signing)
+        run: gradle :app:assembleAlphaRelease --no-daemon --max-workers=1 --build-cache --stacktrace
+
       - uses: actions/upload-artifact@v4
         with:
-          name: wyt-mihomo-config-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: wyt-mihomo-alpha-release
+          path: app/build/outputs/apk/alpha/release/*.apk
           if-no-files-found: error
