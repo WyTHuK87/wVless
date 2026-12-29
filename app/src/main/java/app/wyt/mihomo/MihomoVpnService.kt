@@ -93,8 +93,8 @@ class MihomoVpnService : VpnService() {
             // the selected profile through its native configuration pipeline.
             runBlocking { Clash.load(profileFile).await() }
             synchronized(lifecycleLock) {
-                check(!stopping) { "Запуск отменён" }
                 coreInitialized = true
+                check(!stopping) { "Запуск отменён" }
                 Clash.startTun(
                     fd = detachedFd,
                     stack = "gvisor",
