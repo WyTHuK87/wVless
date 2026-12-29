@@ -89,7 +89,7 @@ class MainActivity : Activity() {
         page.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
 
         page.addView(label(
-            "VpnService и системное разрешение подключены. Движок Mihomo и передача трафика пока не интегрированы.",
+            "Импорт YAML, VPN-служба и запуск Mihomo Core реализованы. Фактическое подключение проверяй по уведомлению службы и доступности сети.",
             11f, MUTED
         ).apply { setPadding(0, dp(12), 0, 0) })
         setContentView(page)
@@ -104,7 +104,7 @@ class MainActivity : Activity() {
     private fun startVpnService() {
         val intent = Intent(this, MihomoVpnService::class.java).apply { action = MihomoVpnService.ACTION_START }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent) else startService(intent)
-        Toast.makeText(this, "VpnService запущена. Туннель пока не подключён.", Toast.LENGTH_LONG).show()
+        Toast.makeText(this, "Запрос на запуск VPN отправлен. Состояние смотри в уведомлении.", Toast.LENGTH_LONG).show()
     }
 
     private fun stopVpnService() {
