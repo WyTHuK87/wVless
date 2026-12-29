@@ -5,8 +5,11 @@
 from __future__ import annotations
 
 import re
+import socket
 import sys
+import time
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -17,6 +20,11 @@ OUTPUT_FILE = ROOT / "dist" / "vless.txt"
 MAX_SOURCE_BYTES = 2 * 1024 * 1024
 TIMEOUT_SECONDS = 15
 VLESS_RE = re.compile(r"vless://[^\s\"'<>]+", re.IGNORECASE)
+
+TCP_TIMEOUT = 2.0
+TCP_WORKERS = 50
+MAX_REAL_TEST = 200
+REAL_TEST_TIMEOUT = 60
 
 
 def load_sources() -> list[str]:
@@ -61,38 +69,72 @@ def valid_vless(link: str) -> bool:
         return False
 
 
+def tcp_ping(link: str, timeout: float = TCP_TIMEOUT) -> tuple[str, bool, float]:
+    """TCP-пинг одной VLESS-ссылки, возвращает (link, alive, rtt_ms)."""
+    try:
+        parsed = urlsplit(link)
+        host = parsed.hostname
+        port = parsed.port
+        if not host or not port:
+            return link, False, 9999.0
+        start = time.monotonic()
+        with socket.create_connection((host, port), timeout=timeout):
+            rtt = (time.monotonic() - start) * 1000
+        return link, True, rtt
+    except Exception:
+        return link, False, 9999.0
+
+
 def filter_working_links(links: list[str]) -> list[str]:
-    """Проверяет реальную доступность VLESS-ссылок через python-v2ray."""
+    """Сначала TCP-отсев, затем реальная проверка топ-200 через python-v2ray (таймаут 60с)."""
     if not links:
         return []
 
+    # --- 1. TCP-пинг всех ссылок, параллельно ---
+    print(f"[tcp] TCP-пинг {len(links)} ссылок...")
+    alive: list[tuple[str, float]] = []
+    with ThreadPoolExecutor(max_workers=TCP_WORKERS) as pool:
+        futures = [pool.submit(tcp_ping, link) for link in links]
+        for fut in as_completed(futures):
+            link, ok, rtt = fut.result()
+            if ok:
+                alive.append((link, rtt))
+
+    print(f"[tcp] Живых: {len(alive)} / {len(links)}")
+    if not alive:
+        return []
+
+    # --- 2. Сортировка по TCP RTT, берём первые MAX_REAL_TEST ---
+    alive.sort(key=lambda x: x[1])
+    to_test = [link for link, _ in alive[:MAX_REAL_TEST]]
+    print(f"[test] Отправляю на реальную проверку {len(to_test)} лучших ссылок (таймаут {REAL_TEST_TIMEOUT}с)...")
+
+    # --- 3. Реальная проверка через python-v2ray ---
     try:
         from python_v2ray.config_parser import parse_uri
         from python_v2ray.downloader import BinaryDownloader
         from python_v2ray.tester import ConnectionTester
     except ImportError:
-        print("[warn] python-v2ray не установлен, пропускаю проверку")
-        return links
-
-    print(f"[test] Проверяю {len(links)} ссылок через Xray-core...")
+        print("[warn] python-v2ray не установлен, возвращаю TCP-живые ссылки")
+        return [link for link, _ in alive]
 
     downloader = BinaryDownloader(ROOT)
     downloader.ensure_all()
 
-    parsed = [p for p in (parse_uri(uri) for uri in links) if p]
+    parsed = [p for p in (parse_uri(uri) for uri in to_test) if p]
     if not parsed:
-        print("[warn] Нет валидных конфигураций для проверки")
-        return []
+        print("[warn] Нет валидных конфигураций для реальной проверки")
+        return [link for link, _ in alive]
 
     tester = ConnectionTester(
         vendor_path=str(ROOT / "vendor"),
         core_engine_path=str(ROOT / "core_engine"),
     )
-    results = tester.test_uris(parsed)
+    results = tester.test_uris(parsed, timeout=REAL_TEST_TIMEOUT)
 
     working = [r["tag"] for r in results if r.get("status") == "success"]
-    print(f"[test] Рабочих: {len(working)} / {len(parsed)}")
-    return working
+    print(f"[test] Реально рабочих: {len(working)} / {len(parsed)}")
+    return working if working else [link for link, _ in alive]
 
 
 def main() -> int:
