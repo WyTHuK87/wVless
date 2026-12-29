@@ -233,8 +233,8 @@ class MainActivity : Activity() {
     }
 
     private fun stopVpnService() {
-        setConnectionState("Отправка команды остановки…", true)
         sendBroadcast(Intent(Intents.ACTION_CLASH_REQUEST_STOP).setPackage(packageName))
+        setConnectionState("Команда остановки отправлена", false)
         Toast.makeText(this, "Команда остановки передана VPN-службе Mihomo", Toast.LENGTH_LONG).show()
     }
     private data class LaunchableApp(
@@ -378,7 +378,10 @@ class MainActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == REQUEST_VPN) {
             if (resultCode == RESULT_OK) startVpnService()
-            else Toast.makeText(this, "Разрешение VPN не выдано", Toast.LENGTH_SHORT).show()
+            else {
+                setConnectionState("Разрешение VPN не выдано", false)
+                Toast.makeText(this, "Разрешение VPN не выдано", Toast.LENGTH_SHORT).show()
+            }
             return
         }
         if (requestCode != REQUEST_OPEN || resultCode != RESULT_OK) return
@@ -484,14 +487,6 @@ class MainActivity : Activity() {
             box.addView(label("YAML синтаксически корректен", 16f, SUCCESS, true)
                 .apply { setPadding(0, dp(8), 0, dp(10)) })
             box.addView(label(report, 13f, TEXT))
-            box.addView(label("ВЕРХНЕУРОВНЕВЫЕ ПОЛЯ", 11f, MUTED, true)
-                .apply { setPadding(0, dp(18), 0, dp(8)) })
-            val keys = config.keys.map { it.toString() }.sorted()
-            box.addView(label(keys.joinToString("   •   ").ifBlank { "Нет полей" }, 12f, TEXT))
-            box.addView(label("ФРАГМЕНТ YAML", 11f, MUTED, true)
-                .apply { setPadding(0, dp(18), 0, dp(8)) })
-            val preview = text.lineSequence().take(24).joinToString("\n")
-            box.addView(label(preview, 11f, MUTED).apply { typeface = Typeface.MONOSPACE })
             val actions = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 setPadding(0, dp(16), 0, 0)
