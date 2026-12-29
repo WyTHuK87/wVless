@@ -35,6 +35,7 @@ import android.view.View
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
@@ -67,7 +68,7 @@ class MainActivity : Activity() {
     private var appPickerButton: Button? = null
     private lateinit var connectionProgress: ProgressBar
     private lateinit var connectionStatus: TextView
-    private lateinit var vpnToggleButton: Button
+    private lateinit var vpnToggleButton: FrameLayout
     private var isVpnConnected = false
     private var isVpnBusy = false
     private lateinit var logOutput: TextView
@@ -122,25 +123,22 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
             setPadding(0, dp(4), 0, dp(12))
         }
-        vpnToggleButton = Button(this).apply {
-            text = ""
-            isAllCaps = false
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            includeFontPadding = false
-            minWidth = 0
-            minHeight = 0
-            setPadding(0, 0, 0, 0)
-            setCompoundDrawablesWithIntrinsicBounds(null, powerIconDrawable(), null, null)
+        vpnToggleButton = FrameLayout(this).apply {
             background = oval(if (isVpnConnected) DANGER_BG else ACCENT)
             elevation = dp(5).toFloat()
             contentDescription = if (isVpnConnected) "Отключить VPN" else "Подключить VPN"
+            addView(ImageView(this@MainActivity).apply {
+                setImageDrawable(powerIconDrawable())
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                isClickable = false
+                isFocusable = false
+            }, FrameLayout.LayoutParams(dp(58), dp(58), Gravity.CENTER))
             setOnClickListener {
                 if (isVpnBusy) return@setOnClickListener
                 if (isVpnConnected) stopVpnService() else requestVpnService()
             }
         }
-        vpnControl.addView(vpnToggleButton, LinearLayout.LayoutParams(dp(136), dp(136)))
+        vpnControl.addView(vpnToggleButton, LinearLayout.LayoutParams(dp(177), dp(177)))
         vpnControl.addView(label(
             if (isVpnConnected) "ПОДКЛЮЧЕНО" else "ОТКЛЮЧЕНО",
             11f, if (isVpnConnected) SUCCESS else MUTED, true
