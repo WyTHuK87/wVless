@@ -41,6 +41,29 @@ jobs:
       - name: Patch upstream CMake detached-checkout handling
         run: bash scripts/patch-upstream-cmake.sh
 
+      - name: Handle Android VPN revocation in upstream service
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path("vendor/ClashMetaForAndroid/service/src/main/java/com/github/kr328/clash/service/TunService.kt")
+          source = path.read_text()
+          anchor = """    override fun onDestroy() {
+"""
+          patch = """    override fun onRevoke() {
+          reason = "VPN permission revoked"
+          TunModule.requestStop()
+          stopSelf()
+          super.onRevoke()
+      }
+
+"""
+          if "override fun onRevoke()" not in source:
+              if source.count(anchor) != 1:
+                  raise SystemExit("Cannot safely locate TunService.onDestroy()")
+              source = source.replace(anchor, patch + anchor, 1)
+              path.write_text(source)
+          PY
+
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.10.2"
