@@ -9,7 +9,9 @@ pluginManagement {
 
 rootProject.name = "WyTMihomoConfig"
 
-include(":app", ":core", ":common", ":hideapi")
+include(":app", ":core", ":common", ":hideapi", ":service")
+
+project(":service").projectDir = file("vendor/ClashMetaForAndroid/service")
 
 project(":core").projectDir = file("vendor/ClashMetaForAndroid/core")
 project(":common").projectDir = file("vendor/ClashMetaForAndroid/common")
