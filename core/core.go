@@ -2,36 +2,53 @@
 package core
 
 import (
+	"fmt"
+	"io"
+	"net/netip"
+	"sync"
+
 	"github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/hub"
 	"github.com/metacubex/mihomo/hub/executor"
+	LC "github.com/metacubex/mihomo/listener/config"
+	"github.com/metacubex/mihomo/listener/sing_tun"
+	"github.com/metacubex/mihomo/tunnel"
 	"gopkg.in/yaml.v3"
 )
 
-// Start runs Mihomo with the given profile on an already opened Android TUN descriptor.
+var (
+	coreMu     sync.Mutex
+	tunListener io.Closer
+)
+
+// Start parses the profile, starts Mihomo, and attaches the Android-owned TUN.
+// The descriptor is passed directly to sing_tun.New so TUN creation errors are
+// returned to Android instead of being hidden by listener.ReCreateTun.
 func Start(profile []byte, home string, fd int) error {
+	coreMu.Lock()
+	defer coreMu.Unlock()
+
+	if tunListener != nil {
+		_ = tunListener.Close()
+		tunListener = nil
+	}
+	executor.Shutdown()
+
 	cfg := map[string]any{}
 	if err := yaml.Unmarshal(profile, &cfg); err != nil {
 		return err
 	}
 
-	// Preserve user TUN settings where possible, but Android owns the interface
-	// and routes, so Mihomo must consume the descriptor without auto-routing.
+	// Android owns the VPN interface and routing. Disable Mihomo's config-driven
+	// TUN listener; it logs startup failures internally instead of returning them.
 	tun, ok := cfg["tun"].(map[string]any)
 	if !ok {
 		tun = map[string]any{}
 	}
-	tun["enable"] = true
-	tun["stack"] = "gvisor"
-	tun["file-descriptor"] = fd
-	tun["mtu"] = 1500
-	tun["auto-route"] = false
-	tun["auto-detect-interface"] = false
-	tun["dns-hijack"] = []string{"0.0.0.0:53"}
+	tun["enable"] = false
+	delete(tun, "file-descriptor")
 	cfg["tun"] = tun
 
-	// Android's virtual DNS address is deliberately outside Mihomo's fake-IP
-	// pool. The TUN interface itself uses 172.19.0.1/30.
 	dns, ok := cfg["dns"].(map[string]any)
 	if !ok {
 		dns = map[string]any{}
@@ -61,10 +78,49 @@ func Start(profile []byte, home string, fd int) error {
 		return err
 	}
 	constant.SetHomeDir(home)
-	return hub.Parse(out)
+	if err := hub.Parse(out); err != nil {
+		executor.Shutdown()
+		return fmt.Errorf("parse Mihomo profile: %w", err)
+	}
+
+	prefix, err := netip.ParsePrefix("172.19.0.1/30")
+	if err != nil {
+		executor.Shutdown()
+		return err
+	}
+
+	// Match the Android VpnService.Builder interface. The app package itself is
+	// excluded by Android, preventing Mihomo's own outbound sockets from looping
+	// back into its TUN.
+	tunOptions := LC.Tun{
+		Enable:              true,
+		Device:              sing_tun.InterfaceName,
+		Stack:               constant.TunGvisor,
+		DNSHijack:           []string{"0.0.0.0:53"},
+		AutoRoute:           false,
+		AutoDetectInterface: false,
+		MTU:                 1500,
+		Inet4Address:        []netip.Prefix{prefix},
+		FileDescriptor:      fd,
+	}
+
+	listener, err := sing_tun.New(tunOptions, tunnel.Tunnel)
+	if err != nil {
+		executor.Shutdown()
+		return fmt.Errorf("attach Android TUN: %w", err)
+	}
+	tunListener = listener
+	return nil
 }
 
-// Stop shuts the core down and releases its listeners, including the TUN listener.
+// Stop closes the Android TUN before shutting down Mihomo's listeners.
 func Stop() {
+	coreMu.Lock()
+	defer coreMu.Unlock()
+
+	if tunListener != nil {
+		_ = tunListener.Close()
+		tunListener = nil
+	}
 	executor.Shutdown()
 }
