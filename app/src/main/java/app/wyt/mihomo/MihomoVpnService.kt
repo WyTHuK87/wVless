@@ -5,24 +5,28 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
+import android.net.ConnectivityManager
 import android.net.VpnService
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.widget.Toast
-import app.wyt.core.Core
+import com.github.kr328.clash.core.Clash
 import java.io.File
+import kotlinx.coroutines.runBlocking
 import kotlin.concurrent.thread
 
-/** Owns the Android TUN and the Mihomo runtime in the isolated :core process. */
+/** Android VPN lifecycle backed by the upstream ClashMetaForAndroid JNI/TUN bridge. */
 class MihomoVpnService : VpnService() {
     @Volatile
     private var started = false
+
     @Volatile
     private var stopping = false
+
     private val lifecycleLock = Any()
-    private var coreStarted = false
+    private var coreInitialized = false
     private val main = Handler(Looper.getMainLooper())
 
     override fun onCreate() {
@@ -50,7 +54,6 @@ class MihomoVpnService : VpnService() {
 
     private fun connect() {
         var detachedFd = -1
-        var coreStartAttempted = false
         try {
             check(!stopping) { "Запуск отменён" }
 
@@ -61,8 +64,7 @@ class MihomoVpnService : VpnService() {
             require(profileFile.parentFile == profilesDir && profileFile.isFile) {
                 "Выбранный профиль не найден"
             }
-            val profile = profileFile.readBytes()
-            require(profile.isNotEmpty()) { "Профиль пустой" }
+            require(profileFile.length() > 0L) { "Профиль пустой" }
 
             val builder = Builder()
                 .setSession("WyT Mihomo")
@@ -81,36 +83,49 @@ class MihomoVpnService : VpnService() {
                         allowed++
                     }
                 }
-            // Keep the VPN app's own core sockets outside its TUN.
             if (allowed == 0) builder.addDisallowedApplication(packageName)
 
             check(!stopping) { "Запуск отменён" }
             val tun = builder.establish() ?: error("Android не разрешил создать VPN-интерфейс")
             detachedFd = tun.detachFd()
 
-            val home = File(filesDir, "mihomo").apply { mkdirs() }
-            coreStartAttempted = true
-            Core.start(profile, home.absolutePath, detachedFd.toLong())
-            // Ownership of the detached descriptor has transferred to Mihomo.
-            detachedFd = -1
-
-            val stopImmediately = synchronized(lifecycleLock) {
-                if (stopping) {
-                    true
-                } else {
-                    coreStarted = true
-                    false
-                }
-            }
-            if (stopImmediately) {
-                Core.stop()
-                return
+            // The upstream Bridge initializes the native Mihomo runtime and loads
+            // the selected profile through its native configuration pipeline.
+            runBlocking { Clash.load(profileFile).await() }
+            synchronized(lifecycleLock) {
+                check(!stopping) { "Запуск отменён" }
+                coreInitialized = true
+                Clash.startTun(
+                    fd = detachedFd,
+                    stack = "gvisor",
+                    gateway = "$TUN_GATEWAY/30",
+                    portal = TUN_DNS,
+                    dns = "0.0.0.0",
+                    markSocket = { fd -> protect(fd) },
+                    querySocketUid = { protocol, source, target ->
+                        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                            -1
+                        } else {
+                            runCatching {
+                                getSystemService(ConnectivityManager::class.java)
+                                    .getConnectionOwnerUid(protocol, source, target)
+                            }.getOrDefault(-1)
+                        }
+                    }
+                )
+                // The native TUN bridge now owns the detached descriptor.
+                detachedFd = -1
             }
 
             getSystemService(NotificationManager::class.java)
-                .notify(NOTIFICATION_ID, notification("TUN поднят; доступность сети не проверена"))
+                .notify(NOTIFICATION_ID, notification("Запрос TUN передан Mihomo; сеть не проверена"))
         } catch (e: Exception) {
-            if (coreStartAttempted) runCatching { Core.stop() }
+            synchronized(lifecycleLock) {
+                if (coreInitialized) {
+                    runCatching { Clash.stopTun() }
+                    coreInitialized = false
+                }
+            }
             main.post {
                 Toast.makeText(this, "Не удалось запустить: ${e.message}", Toast.LENGTH_LONG).show()
                 stopSelf()
@@ -128,12 +143,12 @@ class MihomoVpnService : VpnService() {
     }
 
     override fun onDestroy() {
-        val shouldStopCore = synchronized(lifecycleLock) {
+        synchronized(lifecycleLock) {
             stopping = true
-            coreStarted.also { coreStarted = false }
-        }
-        if (shouldStopCore) {
-            runCatching { Core.stop() }
+            if (coreInitialized) {
+                runCatching { Clash.stopTun() }
+                coreInitialized = false
+            }
         }
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
@@ -164,6 +179,6 @@ class MihomoVpnService : VpnService() {
         private const val NOTIFICATION_ID = 7301
         private const val TUN_GATEWAY = "172.19.0.1"
         private const val TUN_DNS = "172.19.0.2"
-        private const val TUN_MTU = 1500
+        private const val TUN_MTU = 9000
     }
 }

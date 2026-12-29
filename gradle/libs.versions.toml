@@ -1,0 +1,18 @@
+[versions]
+agp = "8.8.0"
+kotlin = "2.1.0"
+golang = "1.0.4"
+coroutine = "1.10.1"
+coreKtx = "1.8.0"
+serialization = "1.3.3"
+
+[libraries]
+build-android = { module = "com.android.tools.build:gradle", version.ref = "agp" }
+build-kotlin-common = { module = "org.jetbrains.kotlin:kotlin-gradle-plugin", version.ref = "kotlin" }
+build-kotlin-serialization = { module = "org.jetbrains.kotlin:kotlin-serialization", version.ref = "kotlin" }
+build-golang = { module = "com.github.kr328.golang:gradle-plugin", version.ref = "golang" }
+kotlin-coroutine = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutine" }
+kotlin-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "serialization" }
+androidx-core = { module = "androidx.core:core-ktx", version.ref = "coreKtx" }
+
+[plugins]
