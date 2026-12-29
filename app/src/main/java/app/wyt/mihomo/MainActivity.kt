@@ -140,7 +140,7 @@ class MainActivity : Activity() {
                 if (isVpnConnected) stopVpnService() else requestVpnService()
             }
         }
-        vpnControl.addView(vpnToggleButton, LinearLayout.LayoutParams(dp(104), dp(104)))
+        vpnControl.addView(vpnToggleButton, LinearLayout.LayoutParams(dp(136), dp(136)))
         vpnControl.addView(label(
             if (isVpnConnected) "ПОДКЛЮЧЕНО" else "ОТКЛЮЧЕНО",
             11f, if (isVpnConnected) SUCCESS else MUTED, true
