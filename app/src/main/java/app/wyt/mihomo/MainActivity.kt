@@ -118,7 +118,7 @@ class MainActivity : Activity() {
             return
         }
 
-        Thread(name = "wyt-profile-prepare") {
+        Thread({
             try {
                 runBlocking(Dispatchers.IO) {
                     val mappingKey = "upstream_profile_${file.name}"
@@ -170,7 +170,7 @@ class MainActivity : Activity() {
                     ).show()
                 }
             }
-        }.start()
+        }, "wyt-profile-prepare").start()
     }
 
     private fun stopVpnService() {
@@ -497,13 +497,13 @@ class MainActivity : Activity() {
         val upstreamId = prefs.getString(mappingKey, null)
         prefs.edit().remove(mappingKey).remove("selected_profile").apply()
         if (upstreamId != null) {
-            Thread(name = "wyt-profile-delete") {
+            Thread({
                 runCatching {
                     runBlocking(Dispatchers.IO) {
                         upstreamProfiles.delete(UUID.fromString(upstreamId))
                     }
                 }
-            }.start()
+            }, "wyt-profile-delete").start()
         }
         selectedProfile = null
         refreshProfiles()
