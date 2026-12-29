@@ -38,10 +38,9 @@ class MainActivity : Activity() {
             setOnClickListener {
                 val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
+                    // Do not restrict MIME types: Android file providers often label
+                    // .yaml/.yml files inconsistently.
                     type = "*/*"
-                    putExtra(Intent.EXTRA_MIME_TYPES, arrayOf(
-                        "application/yaml", "application/x-yaml", "text/yaml", "text/plain"
-                    ))
                 }
                 startActivityForResult(intent, REQUEST_OPEN)
             }
