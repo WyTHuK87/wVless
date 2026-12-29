@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-import ipaddress
 import re
 import sys
 import urllib.request
@@ -18,7 +17,6 @@ OUTPUT_FILE = ROOT / "dist" / "vless.txt"
 MAX_SOURCE_BYTES = 2 * 1024 * 1024
 TIMEOUT_SECONDS = 15
 VLESS_RE = re.compile(r"vless://[^\s\"'<>]+", re.IGNORECASE)
-DOMAIN_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$", re.IGNORECASE)
 
 
 def load_sources() -> list[str]:
@@ -47,52 +45,54 @@ def fetch_text(url: str) -> str:
     return data.decode("utf-8-sig", errors="replace")
 
 
-def valid_host(host: str) -> bool:
-    if not host or any(ch.isspace() for ch in host):
-        return False
-
-    try:
-        ipaddress.ip_address(host)
-        return True
-    except ValueError:
-        pass
-
-    try:
-        ascii_host = host.rstrip(".").encode("idna").decode("ascii")
-    except UnicodeError:
-        return False
-
-    if not ascii_host or len(ascii_host) > 253:
-        return False
-    return all(DOMAIN_LABEL_RE.fullmatch(label) for label in ascii_host.split("."))
-
-
 def valid_vless(link: str) -> bool:
     try:
-        if not link or any(ch.isspace() or ord(ch) < 32 for ch in link):
-            return False
-
         parsed = urlsplit(link)
         if parsed.scheme.lower() != "vless":
             return False
-        if not parsed.netloc or parsed.password is not None:
-            return False
-
         UUID(parsed.username or "")
-
-        if not valid_host(parsed.hostname or ""):
+        if not parsed.hostname:
             return False
-
         port = parsed.port
         if port is None or not 1 <= port <= 65535:
             return False
-
-        if parsed.path not in ("", "/"):
-            return False
-
         return True
     except (ValueError, TypeError):
         return False
+
+
+def filter_working_links(links: list[str]) -> list[str]:
+    """Проверяет реальную доступность VLESS-ссылок через python-v2ray."""
+    if not links:
+        return []
+
+    try:
+        from python_v2ray.config_parser import parse_uri
+        from python_v2ray.downloader import BinaryDownloader
+        from python_v2ray.tester import ConnectionTester
+    except ImportError:
+        print("[warn] python-v2ray не установлен, пропускаю проверку")
+        return links
+
+    print(f"[test] Проверяю {len(links)} ссылок через Xray-core...")
+
+    downloader = BinaryDownloader(ROOT)
+    downloader.ensure_all()
+
+    parsed = [p for p in (parse_uri(uri) for uri in links) if p]
+    if not parsed:
+        print("[warn] Нет валидных конфигураций для проверки")
+        return []
+
+    tester = ConnectionTester(
+        vendor_path=str(ROOT / "vendor"),
+        core_engine_path=str(ROOT / "core_engine"),
+    )
+    results = tester.test_uris(parsed)
+
+    working = [r["tag"] for r in results if r.get("status") == "success"]
+    print(f"[test] Рабочих: {len(working)} / {len(parsed)}")
+    return working
 
 
 def main() -> int:
@@ -110,6 +110,8 @@ def main() -> int:
             print(f"[error] {source}: {exc}")
 
     links = sorted(found.values())
+    links = filter_working_links(links)
+
     OUTPUT_FILE.parent.mkdir(parents=True, exist_ok=True)
     OUTPUT_FILE.write_text(
         "\n".join(links) + ("\n" if links else ""),
