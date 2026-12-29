@@ -9,14 +9,20 @@ import android.net.VpnService
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.ParcelFileDescriptor
 import android.widget.Toast
 import app.wyt.core.Core
 import java.io.File
 import kotlin.concurrent.thread
 
-/** Runs in the ":core" process, so stopping the VPN also resets all native state. */
+/** Owns the Android TUN and the Mihomo runtime in the isolated :core process. */
 class MihomoVpnService : VpnService() {
+    @Volatile
     private var started = false
+    @Volatile
+    private var stopping = false
+    private val lifecycleLock = Any()
+    private var coreStarted = false
     private val main = Handler(Looper.getMainLooper())
 
     override fun onCreate() {
@@ -29,57 +35,108 @@ class MihomoVpnService : VpnService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            synchronized(lifecycleLock) { stopping = true }
             stopSelf()
             return START_NOT_STICKY
         }
+
         startForeground(NOTIFICATION_ID, notification("Подключение…"))
-        if (!started) {
+        if (!started && !stopping) {
             started = true
-            thread { connect() }
+            thread(name = "mihomo-start") { connect() }
         }
         return START_NOT_STICKY
     }
 
     private fun connect() {
+        var detachedFd = -1
+        var coreStartAttempted = false
         try {
+            check(!stopping) { "Запуск отменён" }
+
             val prefs = getSharedPreferences("wyt_mihomo", MODE_PRIVATE)
             val name = prefs.getString("selected_profile", null) ?: error("Сначала импортируй профиль")
-            val profile = File(File(filesDir, "profiles"), name).readBytes()
+            val profileFile = File(File(filesDir, "profiles"), name).canonicalFile
+            val profilesDir = File(filesDir, "profiles").canonicalFile
+            require(profileFile.parentFile == profilesDir && profileFile.isFile) {
+                "Выбранный профиль не найден"
+            }
+            val profile = profileFile.readBytes()
+            require(profile.isNotEmpty()) { "Профиль пустой" }
 
             val builder = Builder()
                 .setSession("WyT Mihomo")
-                .setMtu(1500)
-                .addAddress("198.18.0.1", 30)
+                .setMtu(TUN_MTU)
+                .setBlocking(false)
+                .addAddress(TUN_GATEWAY, 30)
                 .addRoute("0.0.0.0", 0)
-                .addDnsServer("198.18.0.2")
+                .addDnsServer(TUN_DNS)
 
             var allowed = 0
             prefs.getStringSet("selected_app_packages", emptySet()).orEmpty()
                 .filter { it != packageName }
-                .forEach { runCatching { builder.addAllowedApplication(it); allowed++ } }
-            // The core's own sockets must bypass the tunnel, otherwise they loop back into it.
+                .forEach { app ->
+                    runCatching {
+                        builder.addAllowedApplication(app)
+                        allowed++
+                    }
+                }
+            // Keep the VPN app's own core sockets outside its TUN.
             if (allowed == 0) builder.addDisallowedApplication(packageName)
 
-            val tun = builder.establish() ?: error("Нет разрешения VPN")
+            check(!stopping) { "Запуск отменён" }
+            val tun = builder.establish() ?: error("Android не разрешил создать VPN-интерфейс")
+            detachedFd = tun.detachFd()
+
             val home = File(filesDir, "mihomo").apply { mkdirs() }
-            Core.start(profile, home.absolutePath, tun.detachFd().toLong())
+            coreStartAttempted = true
+            Core.start(profile, home.absolutePath, detachedFd.toLong())
+            // Ownership of the detached descriptor has transferred to Mihomo.
+            detachedFd = -1
+
+            val stopImmediately = synchronized(lifecycleLock) {
+                if (stopping) {
+                    true
+                } else {
+                    coreStarted = true
+                    false
+                }
+            }
+            if (stopImmediately) {
+                Core.stop()
+                return
+            }
+
             getSystemService(NotificationManager::class.java)
                 .notify(NOTIFICATION_ID, notification("Подключено"))
         } catch (e: Exception) {
+            if (coreStartAttempted) runCatching { Core.stop() }
             main.post {
                 Toast.makeText(this, "Не удалось запустить: ${e.message}", Toast.LENGTH_LONG).show()
                 stopSelf()
             }
+        } finally {
+            if (detachedFd >= 0) {
+                runCatching { ParcelFileDescriptor.adoptFd(detachedFd).close() }
+            }
         }
     }
 
-    override fun onRevoke() = stopSelf()
+    override fun onRevoke() {
+        synchronized(lifecycleLock) { stopping = true }
+        stopSelf()
+    }
 
     override fun onDestroy() {
-        super.onDestroy()
+        val shouldStopCore = synchronized(lifecycleLock) {
+            stopping = true
+            coreStarted.also { coreStarted = false }
+        }
+        if (shouldStopCore) {
+            runCatching { Core.stop() }
+        }
         stopForeground(STOP_FOREGROUND_REMOVE)
-        // Killing the process closes the TUN descriptor and every core socket.
-        android.os.Process.killProcess(android.os.Process.myPid())
+        super.onDestroy()
     }
 
     private fun notification(state: String): Notification {
@@ -105,5 +162,8 @@ class MihomoVpnService : VpnService() {
         const val ACTION_STOP = "app.wyt.mihomo.action.STOP_VPN_SERVICE"
         private const val CHANNEL_ID = "wyt_mihomo_vpn"
         private const val NOTIFICATION_ID = 7301
+        private const val TUN_GATEWAY = "172.19.0.1"
+        private const val TUN_DNS = "172.19.0.2"
+        private const val TUN_MTU = 1500
     }
 }
