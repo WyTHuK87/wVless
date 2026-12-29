@@ -2,7 +2,7 @@ name: WyT Mihomo Android
 
 on:
   push:
-    branches: [main, mihomo-core]
+    branches: [main, mihomo-core, fix/tun-address-and-lifecycle]
   pull_request:
     branches: [main]
   workflow_dispatch:
