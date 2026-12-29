@@ -3,6 +3,11 @@ package app.wyt.mihomo
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.IntentFilter
+import android.content.ClipboardManager
+import android.content.ClipData
 import android.content.pm.ResolveInfo
 import android.graphics.Color
 import android.graphics.Typeface
@@ -20,6 +25,7 @@ import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -47,6 +53,19 @@ class MainActivity : Activity() {
     private lateinit var detailPanel: LinearLayout
     private var selectedProfile: File? = null
     private var appPickerButton: Button? = null
+    private lateinit var connectionProgress: ProgressBar
+    private lateinit var connectionStatus: TextView
+    private lateinit var logOutput: TextView
+    private var serviceReceiverRegistered = false
+
+    private val serviceReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intents.ACTION_CLASH_STARTED -> setConnectionState("Служба Mihomo запущена", false)
+                Intents.ACTION_CLASH_STOPPED -> setConnectionState("VPN остановлен", false)
+            }
+        }
+    }
 
     private val profileDir: File by lazy { File(filesDir, "profiles").apply { mkdirs() } }
     private val prefs by lazy { getSharedPreferences("wyt_mihomo", MODE_PRIVATE) }
@@ -82,6 +101,15 @@ class MainActivity : Activity() {
         vpnActions.addView(actionButton("Запустить VpnService", CARD_LIGHT) { requestVpnService() }, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(8) })
         vpnActions.addView(actionButton("Остановить", DANGER_BG, DANGER) { stopVpnService() }, LinearLayout.LayoutParams(0, dp(48), 1f))
         page.addView(vpnActions, matchWrap())
+        connectionStatus = label("VPN не запущен", 12f, MUTED).apply {
+            setPadding(0, dp(10), 0, dp(4))
+        }
+        page.addView(connectionStatus)
+        connectionProgress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            isIndeterminate = true
+            visibility = View.GONE
+        }
+        page.addView(connectionProgress, LinearLayout.LayoutParams(-1, dp(4)))
         appPickerButton = actionButton("Приложения  •  ${selectedPackages().size}", CARD_LIGHT) { showAppPicker() }
         page.addView(appPickerButton, LinearLayout.LayoutParams(-1, dp(46)).apply { topMargin = dp(8) })
         page.addView(label("МОИ ПРОФИЛИ", 11f, MUTED, true).apply {
@@ -95,6 +123,7 @@ class MainActivity : Activity() {
         detailPanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         content.addView(profileList)
         content.addView(detailPanel)
+        content.addView(logcatCard())
         scroll.addView(content)
         page.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
 
@@ -104,9 +133,34 @@ class MainActivity : Activity() {
         ).apply { setPadding(0, dp(12), 0, 0) })
         setContentView(page)
         refreshProfiles()
+        val filter = IntentFilter().apply {
+            addAction(Intents.ACTION_CLASH_STARTED)
+            addAction(Intents.ACTION_CLASH_STOPPED)
+        }
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(serviceReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("DEPRECATION")
+            registerReceiver(serviceReceiver, filter)
+        }
+        serviceReceiverRegistered = true
+    }
+
+    override fun onDestroy() {
+        if (serviceReceiverRegistered) unregisterReceiver(serviceReceiver)
+        super.onDestroy()
+    }
+
+    private fun setConnectionState(message: String, loading: Boolean) {
+        runOnUiThread {
+            connectionStatus.text = message
+            connectionStatus.setTextColor(if (loading) ACCENT else MUTED)
+            connectionProgress.visibility = if (loading) View.VISIBLE else View.GONE
+        }
     }
 
     private fun requestVpnService() {
+        setConnectionState("Ожидание разрешения Android…", true)
         val consent = VpnService.prepare(this)
         if (consent != null) startActivityForResult(consent, REQUEST_VPN) else startVpnService()
     }
@@ -114,10 +168,12 @@ class MainActivity : Activity() {
     private fun startVpnService() {
         val file = selectedProfile
         if (file == null || !file.isFile) {
+            setConnectionState("Сначала выбери YAML-профиль", false)
             Toast.makeText(this, "Сначала выбери YAML-профиль", Toast.LENGTH_LONG).show()
             return
         }
 
+        setConnectionState("Подготовка профиля Mihomo…", true)
         Thread({
             try {
                 runBlocking(Dispatchers.IO) {
@@ -148,6 +204,7 @@ class MainActivity : Activity() {
                     prefs.edit().putString(mappingKey, uuid.toString()).apply()
                 }
 
+                runOnUiThread { setConnectionState("Запуск VPN-службы…", true) }
                 val service = Intent(this, TunService::class.java)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     startForegroundService(service)
@@ -155,6 +212,7 @@ class MainActivity : Activity() {
                     startService(service)
                 }
                 runOnUiThread {
+                    setConnectionState("Команда запуска отправлена. Ожидание ответа службы…", true)
                     Toast.makeText(
                         this,
                         "Профиль передан оригинальной VPN-службе Mihomo",
@@ -163,6 +221,7 @@ class MainActivity : Activity() {
                 }
             } catch (e: Exception) {
                 runOnUiThread {
+                    setConnectionState("Ошибка запуска: ${e.message ?: "неизвестная ошибка"}", false)
                     Toast.makeText(
                         this,
                         "Не удалось подготовить профиль: ${e.message}",
@@ -174,6 +233,7 @@ class MainActivity : Activity() {
     }
 
     private fun stopVpnService() {
+        setConnectionState("Отправка команды остановки…", true)
         sendBroadcast(Intent(Intents.ACTION_CLASH_REQUEST_STOP).setPackage(packageName))
         Toast.makeText(this, "Команда остановки передана VPN-службе Mihomo", Toast.LENGTH_LONG).show()
     }
@@ -480,6 +540,63 @@ class MainActivity : Activity() {
         }
         out.append("\n\nЭто структурная проверка, не проверка подключения.")
         return out.toString().trim()
+    }
+
+    private fun logcatCard(): View {
+        val box = card()
+        box.addView(label("ЖУРНАЛ ПРИЛОЖЕНИЯ", 11f, MUTED, true))
+        box.addView(label("Последние сообщения logcat процессов приложения", 12f, MUTED)
+            .apply { setPadding(0, dp(5), 0, dp(10)) })
+        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        actions.addView(actionButton("Обновить", CARD_LIGHT) { refreshLogcat() },
+            LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginEnd = dp(8) })
+        actions.addView(actionButton("Копировать", CARD_LIGHT) { copyLogcat() },
+            LinearLayout.LayoutParams(0, dp(44), 1f))
+        box.addView(actions)
+        logOutput = label("Нажми «Обновить», чтобы получить журнал.", 10f, MUTED).apply {
+            typeface = Typeface.MONOSPACE
+            setTextIsSelectable(true)
+            setPadding(0, dp(12), 0, 0)
+        }
+        val logScroll = ScrollView(this).apply {
+            isFillViewport = false
+            addView(logOutput)
+        }
+        box.addView(logScroll, LinearLayout.LayoutParams(-1, dp(220)))
+        return box
+    }
+
+    private fun readLogcat(): String {
+        return try {
+            val process = ProcessBuilder("logcat", "-d", "-v", "threadtime", "-t", "500")
+                .redirectErrorStream(true)
+                .start()
+            val output = process.inputStream.bufferedReader().use { it.readText() }
+            process.waitFor()
+            output.takeLast(50_000).ifBlank { "Logcat пуст. Проверь, что приложение уже запускало VPN." }
+        } catch (e: Exception) {
+            "Не удалось прочитать logcat: ${e.message ?: e.javaClass.simpleName}"
+        }
+    }
+
+    private fun refreshLogcat() {
+        logOutput.text = "Чтение журнала…"
+        Thread({
+            val logs = readLogcat()
+            runOnUiThread { logOutput.text = logs }
+        }, "wyt-logcat-reader").start()
+    }
+
+    private fun copyLogcat() {
+        val current = logOutput.text?.toString().orEmpty()
+        if (current.isBlank() || current.startsWith("Нажми «Обновить»")) {
+            refreshLogcat()
+            Toast.makeText(this, "Сначала обновляю журнал. Нажми «Копировать» ещё раз.", Toast.LENGTH_LONG).show()
+            return
+        }
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("wVless logcat", current))
+        Toast.makeText(this, "Журнал скопирован", Toast.LENGTH_SHORT).show()
     }
 
     private fun shareProfile(file: File) {
