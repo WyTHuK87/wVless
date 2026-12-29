@@ -17,7 +17,7 @@ SOURCES_FILE = ROOT / "sources.txt"
 OUTPUT_FILE = ROOT / "dist" / "vless.txt"
 MAX_SOURCE_BYTES = 2 * 1024 * 1024
 TIMEOUT_SECONDS = 15
-VLESS_RE = re.compile(r"vless://[^\\s\\\"'<>]+", re.IGNORECASE)
+VLESS_RE = re.compile(r"vless://[^\s\"'<>]+", re.IGNORECASE)
 DOMAIN_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$", re.IGNORECASE)
 
 
@@ -51,14 +51,12 @@ def valid_host(host: str) -> bool:
     if not host or any(ch.isspace() for ch in host):
         return False
 
-    # urlsplit removes IPv6 brackets from .hostname.
     try:
         ipaddress.ip_address(host)
         return True
     except ValueError:
         pass
 
-    # Accept DNS names, including internationalized names via IDNA.
     try:
         ascii_host = host.rstrip(".").encode("idna").decode("ascii")
     except UnicodeError:
@@ -66,8 +64,7 @@ def valid_host(host: str) -> bool:
 
     if not ascii_host or len(ascii_host) > 253:
         return False
-    labels = ascii_host.split(".")
-    return all(DOMAIN_LABEL_RE.fullmatch(label) for label in labels)
+    return all(DOMAIN_LABEL_RE.fullmatch(label) for label in ascii_host.split("."))
 
 
 def valid_vless(link: str) -> bool:
@@ -81,18 +78,15 @@ def valid_vless(link: str) -> bool:
         if not parsed.netloc or parsed.password is not None:
             return False
 
-        # A VLESS URI must contain a UUID as its user information.
         UUID(parsed.username or "")
 
-        host = parsed.hostname
-        if not valid_host(host or ""):
+        if not valid_host(parsed.hostname or ""):
             return False
 
         port = parsed.port
         if port is None or not 1 <= port <= 65535:
             return False
 
-        # VLESS links do not use a URL path; labels belong in the fragment.
         if parsed.path not in ("", "/"):
             return False
 
@@ -118,7 +112,7 @@ def main() -> int:
     links = sorted(found.values())
     OUTPUT_FILE.parent.mkdir(parents=True, exist_ok=True)
     OUTPUT_FILE.write_text(
-        "\\n".join(links) + ("\\n" if links else ""),
+        "\n".join(links) + ("\n" if links else ""),
         encoding="utf-8",
     )
     print(f"Sources: {len(sources)} | Valid unique links: {len(links)}")
