@@ -29,6 +29,7 @@ android {
 dependencies {
     implementation(project(":core"))
     implementation(project(":common"))
+    implementation(project(":service"))
     implementation(libs.kotlin.coroutine)
     implementation("org.yaml:snakeyaml:2.4")
 }
