@@ -1,7 +1,9 @@
 package app.wyt.mihomo
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
+import android.content.pm.ResolveInfo
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -9,9 +11,14 @@ import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -30,6 +37,7 @@ class MainActivity : Activity() {
     private lateinit var profileList: LinearLayout
     private lateinit var detailPanel: LinearLayout
     private var selectedProfile: File? = null
+    private var appPickerButton: Button? = null
 
     private val profileDir: File by lazy { File(filesDir, "profiles").apply { mkdirs() } }
     private val prefs by lazy { getSharedPreferences("wyt_mihomo", MODE_PRIVATE) }
@@ -64,6 +72,8 @@ class MainActivity : Activity() {
         vpnActions.addView(actionButton("Запустить VpnService", CARD_LIGHT) { requestVpnService() }, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(8) })
         vpnActions.addView(actionButton("Остановить", DANGER_BG, DANGER) { stopVpnService() }, LinearLayout.LayoutParams(0, dp(48), 1f))
         page.addView(vpnActions, matchWrap())
+        appPickerButton = actionButton("Приложения  •  ${selectedPackages().size}", CARD_LIGHT) { showAppPicker() }
+        page.addView(appPickerButton, LinearLayout.LayoutParams(-1, dp(46)).apply { topMargin = dp(8) })
         page.addView(label("МОИ ПРОФИЛИ", 11f, MUTED, true).apply {
             letterSpacing = 0.12f
             setPadding(0, dp(22), 0, dp(10))
@@ -102,6 +112,134 @@ class MainActivity : Activity() {
         startService(intent)
         Toast.makeText(this, "VpnService остановлена", Toast.LENGTH_SHORT).show()
     }
+    private data class LaunchableApp(
+        val packageName: String,
+        val title: String,
+        val icon: android.graphics.drawable.Drawable
+    )
+
+    private fun selectedPackages(): MutableSet<String> =
+        prefs.getStringSet("selected_app_packages", emptySet())?.toMutableSet() ?: mutableSetOf()
+
+    @Suppress("DEPRECATION")
+    private fun loadLaunchableApps(): List<LaunchableApp> {
+        val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val results: List<ResolveInfo> = if (Build.VERSION.SDK_INT >= 33) {
+            packageManager.queryIntentActivities(
+                launcherIntent,
+                android.content.pm.PackageManager.ResolveInfoFlags.of(0)
+            )
+        } else {
+            packageManager.queryIntentActivities(launcherIntent, 0)
+        }
+
+        return results.mapNotNull { info ->
+            val activityInfo = info.activityInfo ?: return@mapNotNull null
+            val pkg = activityInfo.packageName
+            if (pkg == packageName) return@mapNotNull null
+            val title = info.loadLabel(packageManager)?.toString()?.takeIf { it.isNotBlank() } ?: pkg
+            LaunchableApp(pkg, title, info.loadIcon(packageManager))
+        }.distinctBy { it.packageName }
+            .sortedBy { it.title.lowercase(Locale.ROOT) }
+    }
+
+    private fun showAppPicker() {
+        val apps = loadLaunchableApps()
+        val workingSelection = selectedPackages()
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), dp(4))
+        }
+        val search = EditText(this).apply {
+            hint = "Поиск приложений"
+            singleLine = true
+            textSize = 15f
+            setTextColor(TEXT)
+            setHintTextColor(MUTED)
+            background = rounded(CARD_LIGHT, 12)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+        root.addView(search, matchWrap())
+        val counter = label("Выбрано: ${workingSelection.size}", 12f, MUTED).apply {
+            setPadding(0, dp(10), 0, dp(8))
+        }
+        root.addView(counter)
+        val rows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            addView(rows)
+        }
+        root.addView(scroll, LinearLayout.LayoutParams(-1, dp(390)))
+
+        fun renderRows(query: String) {
+            rows.removeAllViews()
+            val filtered = apps.filter {
+                it.title.contains(query, ignoreCase = true) ||
+                    it.packageName.contains(query, ignoreCase = true)
+            }
+            if (filtered.isEmpty()) {
+                rows.addView(label("Приложения не найдены", 13f, MUTED).apply {
+                    setPadding(dp(4), dp(18), dp(4), dp(18))
+                })
+            }
+            filtered.forEach { app ->
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(0, dp(5), 0, dp(5))
+                }
+                val icon = ImageView(this).apply {
+                    setImageDrawable(app.icon)
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                }
+                row.addView(icon, LinearLayout.LayoutParams(dp(38), dp(38)).apply {
+                    marginEnd = dp(10)
+                })
+                val names = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                }
+                names.addView(label(app.title, 14f, TEXT, true))
+                names.addView(label(app.packageName, 10f, MUTED))
+                row.addView(names, LinearLayout.LayoutParams(0, -2, 1f))
+                val check = CheckBox(this).apply {
+                    buttonTintList = android.content.res.ColorStateList.valueOf(ACCENT)
+                    isChecked = workingSelection.contains(app.packageName)
+                    setOnCheckedChangeListener { _, checked ->
+                        if (checked) workingSelection.add(app.packageName)
+                        else workingSelection.remove(app.packageName)
+                        counter.text = "Выбрано: ${workingSelection.size}"
+                    }
+                }
+                row.addView(check)
+                row.setOnClickListener { check.isChecked = !check.isChecked }
+                rows.addView(row)
+                val divider = View(this).apply { setBackgroundColor(CARD_LIGHT) }
+                rows.addView(divider, LinearLayout.LayoutParams(-1, dp(1)))
+            }
+        }
+
+        search.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                renderRows(s?.toString().orEmpty())
+            }
+            override fun afterTextChanged(s: Editable?) = Unit
+        })
+        renderRows("")
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Выбор приложений")
+            .setView(root)
+            .setNegativeButton("Отмена", null)
+            .setPositiveButton("Сохранить") { _, _ ->
+                prefs.edit().putStringSet("selected_app_packages", workingSelection.toSet()).apply()
+                appPickerButton?.text = "Приложения  •  ${workingSelection.size}"
+                Toast.makeText(this, "Сохранён выбор: ${workingSelection.size}", Toast.LENGTH_SHORT).show()
+            }
+            .create()
+        dialog.show()
+    }
+
     private fun openPicker() {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
