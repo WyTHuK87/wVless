@@ -2,63 +2,87 @@ package app.wyt.mihomo
 
 import android.app.Activity
 import android.content.Intent
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
+import android.view.Gravity
+import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import org.yaml.snakeyaml.LoaderOptions
 import org.yaml.snakeyaml.Yaml
 import org.yaml.snakeyaml.constructor.SafeConstructor
 import org.yaml.snakeyaml.error.MarkedYAMLException
+import java.io.File
+import java.text.DateFormat
+import java.util.Date
+import java.util.Locale
 
 class MainActivity : Activity() {
-    private lateinit var fileLabel: TextView
-    private lateinit var resultLabel: TextView
-    private lateinit var preview: TextView
+    private lateinit var content: LinearLayout
+    private lateinit var profileList: LinearLayout
+    private lateinit var detailPanel: LinearLayout
+    private var selectedProfile: File? = null
+
+    private val profileDir: File by lazy { File(filesDir, "profiles").apply { mkdirs() } }
+    private val prefs by lazy { getSharedPreferences("wyt_mihomo", MODE_PRIVATE) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val root = LinearLayout(this).apply {
+        window.statusBarColor = Color.rgb(13, 17, 25)
+        window.navigationBarColor = Color.rgb(13, 17, 25)
+        window.decorView.systemUiVisibility = 0
+
+        val page = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(24, 32, 24, 24)
+            setBackgroundColor(BG)
+            setPadding(dp(18), dp(18), dp(18), dp(12))
         }
-        val title = TextView(this).apply {
-            text = "WyT Mihomo Config"
-            textSize = 24f
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(8), 0, dp(16))
         }
-        fileLabel = TextView(this).apply {
-            text = "Файл не выбран"
-            textSize = 14f
-            setPadding(0, 20, 0, 12)
+        header.addView(label("WyT Mihomo", 27f, TEXT, true))
+        header.addView(label("Менеджер конфигураций Clash / Mihomo", 13f, MUTED).apply {
+            setPadding(0, dp(4), 0, 0)
+        })
+        page.addView(header)
+
+        val import = actionButton("＋  Импорт YAML", ACCENT) { openPicker() }
+        page.addView(import, matchWrap())
+        page.addView(label("МОИ ПРОФИЛИ", 11f, MUTED, true).apply {
+            letterSpacing = 0.12f
+            setPadding(0, dp(22), 0, dp(10))
+        })
+
+        val scroll = ScrollView(this).apply { isFillViewport = true }
+        content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        profileList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        detailPanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        content.addView(profileList)
+        content.addView(detailPanel)
+        scroll.addView(content)
+        page.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        page.addView(label(
+            "Локальный менеджер профилей. Подключение и сетевой трафик не запускаются.",
+            11f, MUTED
+        ).apply { setPadding(0, dp(12), 0, 0) })
+        setContentView(page)
+        refreshProfiles()
+    }
+
+    private fun openPicker() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
         }
-        val importButton = Button(this).apply {
-            text = "Импорт YAML"
-            setOnClickListener {
-                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                    addCategory(Intent.CATEGORY_OPENABLE)
-                    type = "*/*"
-                }
-                startActivityForResult(intent, REQUEST_OPEN)
-            }
-        }
-        resultLabel = TextView(this).apply {
-            text = "Ожидает файл конфигурации"
-            textSize = 16f
-            setPadding(0, 18, 0, 12)
-        }
-        preview = TextView(this).apply {
-            textSize = 13f
-            typeface = android.graphics.Typeface.MONOSPACE
-        }
-        root.addView(title)
-        root.addView(fileLabel)
-        root.addView(importButton)
-        root.addView(resultLabel)
-        val scroll = ScrollView(this).apply { addView(preview) }
-        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
-        setContentView(root)
+        startActivityForResult(intent, REQUEST_OPEN)
     }
 
     @Deprecated("Deprecated in Android API")
@@ -67,30 +91,188 @@ class MainActivity : Activity() {
         if (requestCode != REQUEST_OPEN || resultCode != RESULT_OK) return
         val uri: Uri = data?.data ?: return
         try {
-            val text = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+            val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
                 ?: error("Не удалось прочитать файл")
-            require(text.isNotBlank()) { "Файл пустой" }
-            require(text.length <= MAX_CONFIG_CHARS) { "Файл слишком большой (лимит 2 МБ)" }
-
-            val options = LoaderOptions().apply {
-                setAllowDuplicateKeys(false)
-                setMaxAliasesForCollections(50)
-            }
-            val yaml = Yaml(SafeConstructor(options))
-            val parsed = yaml.load<Any?>(text)
-            require(parsed is Map<*, *>) { "Корень YAML должен быть объектом с параметрами" }
-
-            val keys = parsed.keys.map { it.toString() }.sorted()
-            fileLabel.text = uri.lastPathSegment ?: "Импортирован YAML"
-            resultLabel.text = "✓ YAML синтаксически корректен"
-            preview.text = "Найденные верхнеуровневые ключи:\n" +
-                keys.joinToString("\n") { "• $it" } +
-                "\n\nПроверка синтаксиса и структуры верхнего уровня завершена. " +
-                "Сетевой профиль не запускается."
+            require(bytes.isNotEmpty()) { "Файл пустой" }
+            require(bytes.size <= MAX_CONFIG_BYTES) { "Файл больше 2 МБ" }
+            val yamlText = bytes.toString(Charsets.UTF_8)
+            val parsed = parseConfig(yamlText)
+            val sourceName = (uri.lastPathSegment ?: "profile")
+                .substringAfterLast('/')
+                .substringBeforeLast('.', "profile")
+                .replace(Regex("[^A-Za-zА-Яа-яЁё0-9 _.-]"), "_")
+                .trim()
+                .take(48)
+                .ifBlank { "Профиль" }
+            val target = File(profileDir, "profile_${System.currentTimeMillis()}.yaml")
+            target.writeText(yamlText, Charsets.UTF_8)
+            prefs.edit().putString("selected_profile", target.name).apply()
+            selectedProfile = target
+            refreshProfiles()
+            Toast.makeText(this, "Профиль «$sourceName» импортирован", Toast.LENGTH_SHORT).show()
         } catch (e: Exception) {
-            resultLabel.text = "Ошибка YAML"
-            preview.text = formatError(e)
+            showImportError(e)
         }
+    }
+
+    private fun parseConfig(text: String): Map<*, *> {
+        require(text.isNotBlank()) { "Файл пустой" }
+        val options = LoaderOptions().apply {
+            setAllowDuplicateKeys(false)
+            setMaxAliasesForCollections(50)
+        }
+        val parsed = Yaml(SafeConstructor(options)).load<Any?>(text)
+        require(parsed is Map<*, *>) { "Корень YAML должен быть объектом" }
+        return parsed
+    }
+
+    private fun refreshProfiles() {
+        profileList.removeAllViews()
+        val files = profileDir.listFiles { f -> f.isFile && f.extension.lowercase(Locale.ROOT) in listOf("yaml", "yml") }
+            ?.sortedByDescending { it.lastModified() } ?: emptyList()
+        if (files.isEmpty()) {
+            profileList.addView(emptyCard())
+            detailPanel.removeAllViews()
+            return
+        }
+        val saved = prefs.getString("selected_profile", null)
+        selectedProfile = files.firstOrNull { it.name == saved } ?: files.first()
+        if (selectedProfile?.name != saved) {
+            prefs.edit().putString("selected_profile", selectedProfile?.name).apply()
+        }
+        files.forEach { file -> profileList.addView(profileCard(file)) }
+        renderDetails(selectedProfile!!)
+    }
+
+    private fun emptyCard(): View {
+        val box = card()
+        box.addView(label("Пока нет профилей", 17f, TEXT, true))
+        box.addView(label("Импортируй YAML-файл Clash или Mihomo. Он сохранится в приложении.", 13f, MUTED)
+            .apply { setPadding(0, dp(6), 0, 0) })
+        return box
+    }
+
+    private fun profileCard(file: File): View {
+        val selected = file.name == selectedProfile?.name
+        val box = card().apply {
+            background = rounded(if (selected) CARD_ACTIVE else CARD, 16)
+            setOnClickListener {
+                selectedProfile = file
+                prefs.edit().putString("selected_profile", file.name).apply()
+                refreshProfiles()
+            }
+        }
+        val line = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val name = label(file.nameWithoutExtension, 15f, TEXT, true)
+        line.addView(name, LinearLayout.LayoutParams(0, -2, 1f))
+        if (selected) line.addView(label("ВЫБРАН", 10f, ACCENT, true))
+        box.addView(line)
+        box.addView(label(
+            "${formatBytes(file.length())}  •  ${DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(file.lastModified()))}",
+            11f, MUTED
+        ).apply { setPadding(0, dp(7), 0, 0) })
+        return box
+    }
+
+    private fun renderDetails(file: File) {
+        detailPanel.removeAllViews()
+        val text = try { file.readText(Charsets.UTF_8) } catch (e: Exception) {
+            detailPanel.addView(label("Не удалось открыть профиль: ${e.message}", 13f, ERROR))
+            return
+        }
+        try {
+            val config = parseConfig(text)
+            val report = inspectConfig(config)
+            val box = card()
+            box.addView(label("ПРОВЕРКА ПРОФИЛЯ", 11f, MUTED, true))
+            box.addView(label("YAML синтаксически корректен", 16f, SUCCESS, true)
+                .apply { setPadding(0, dp(8), 0, dp(10)) })
+            box.addView(label(report, 13f, TEXT))
+            box.addView(label("ВЕРХНЕУРОВНЕВЫЕ ПОЛЯ", 11f, MUTED, true)
+                .apply { setPadding(0, dp(18), 0, dp(8)) })
+            val keys = config.keys.map { it.toString() }.sorted()
+            box.addView(label(keys.joinToString("   •   ").ifBlank { "Нет полей" }, 12f, TEXT))
+            box.addView(label("ФРАГМЕНТ YAML", 11f, MUTED, true)
+                .apply { setPadding(0, dp(18), 0, dp(8)) })
+            val preview = text.lineSequence().take(24).joinToString("\n")
+            box.addView(label(preview, 11f, MUTED).apply { typeface = Typeface.MONOSPACE })
+            val actions = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(0, dp(16), 0, 0)
+            }
+            actions.addView(actionButton("Поделиться", CARD_LIGHT) { shareProfile(file) },
+                LinearLayout.LayoutParams(0, dp(46), 1f).apply { marginEnd = dp(8) })
+            actions.addView(actionButton("Удалить", DANGER_BG, DANGER) { deleteProfile(file) },
+                LinearLayout.LayoutParams(0, dp(46), 1f))
+            box.addView(actions)
+            detailPanel.addView(box)
+        } catch (e: Exception) {
+            val box = card()
+            box.addView(label("Ошибка проверки YAML", 16f, ERROR, true))
+            box.addView(label(formatError(e), 13f, TEXT).apply { setPadding(0, dp(8), 0, 0) })
+            box.addView(actionButton("Удалить профиль", DANGER_BG, DANGER) { deleteProfile(file) }
+                .apply { setPadding(0, dp(12), 0, 0) })
+            detailPanel.addView(box)
+        }
+    }
+
+    private fun inspectConfig(config: Map<*, *>): String {
+        val known = listOf("proxies", "proxy-groups", "rules", "port", "socks-port", "mixed-port", "dns", "tun", "mode")
+        val present = known.filter { config.containsKey(it) }
+        val out = StringBuilder()
+        fun countList(key: String, title: String) {
+            if (!config.containsKey(key)) return
+            val value = config[key]
+            if (value is List<*>) {
+                out.append("$title: ${value.size}\n")
+                value.forEachIndexed { index, item ->
+                    if (item !is Map<*, *> && item !is String) {
+                        out.append("  Предупреждение: элемент ${index + 1} имеет неожиданный тип\n")
+                    }
+                }
+            } else {
+                out.append("Предупреждение: $key должен быть списком\n")
+            }
+        }
+        countList("proxies", "Прокси")
+        countList("proxy-groups", "Группы прокси")
+        countList("rules", "Правила")
+        if (present.isEmpty()) {
+            out.append("Не найдены типичные поля Clash/Mihomo. Проверь формат файла.")
+        } else if (out.isEmpty()) {
+            out.append("Найдены поля: ${present.joinToString(", ")}")
+        }
+        out.append("\n\nЭто структурная проверка, не проверка подключения.")
+        return out.toString().trim()
+    }
+
+    private fun shareProfile(file: File) {
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, file.name)
+            putExtra(Intent.EXTRA_TEXT, file.readText(Charsets.UTF_8))
+        }
+        startActivity(Intent.createChooser(send, "Поделиться конфигурацией"))
+    }
+
+    private fun deleteProfile(file: File) {
+        file.delete()
+        selectedProfile = null
+        prefs.edit().remove("selected_profile").apply()
+        refreshProfiles()
+        Toast.makeText(this, "Профиль удалён", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun showImportError(error: Exception) {
+        val message = formatError(error)
+        val box = card()
+        box.addView(label("Не удалось импортировать YAML", 16f, ERROR, true))
+        box.addView(label(message, 13f, TEXT).apply { setPadding(0, dp(8), 0, 0) })
+        detailPanel.removeAllViews()
+        detailPanel.addView(box)
     }
 
     private fun formatError(error: Exception): String {
@@ -98,14 +280,68 @@ class MainActivity : Activity() {
             val mark = error.problemMark ?: error.contextMark
             if (mark != null) {
                 val detail = error.problem ?: error.message ?: "Некорректный YAML"
-                return "$detail\n\nСтрока: ${mark.line + 1}, столбец: ${mark.column + 1}"
+                return "$detail\nСтрока: ${mark.line + 1}, столбец: ${mark.column + 1}"
             }
         }
         return error.message ?: "Не удалось разобрать файл"
     }
 
+    private fun card(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(16), dp(16), dp(16), dp(16))
+        background = rounded(CARD, 16)
+        val lp = LinearLayout.LayoutParams(-1, -2)
+        lp.bottomMargin = dp(10)
+        layoutParams = lp
+    }
+
+    private fun label(value: String, size: Float, color: Int, bold: Boolean = false) =
+        TextView(this).apply {
+            text = value
+            textSize = size
+            setTextColor(color)
+            if (bold) setTypeface(typeface, Typeface.BOLD)
+            setLineSpacing(dp(2).toFloat(), 1f)
+        }
+
+    private fun actionButton(
+        title: String,
+        backgroundColor: Int,
+        textColor: Int = TEXT,
+        action: () -> Unit
+    ) = Button(this).apply {
+        text = title
+        textSize = 14f
+        isAllCaps = false
+        setTextColor(textColor)
+        background = rounded(backgroundColor, 14)
+        setOnClickListener { action() }
+        minHeight = dp(46)
+    }
+
+    private fun rounded(color: Int, radius: Int) = GradientDrawable().apply {
+        setColor(color)
+        cornerRadius = dp(radius).toFloat()
+    }
+
+    private fun matchWrap() = LinearLayout.LayoutParams(-1, -2)
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+    private fun formatBytes(bytes: Long): String =
+        if (bytes < 1024) "$bytes Б" else String.format(Locale.getDefault(), "%.1f КБ", bytes / 1024.0)
+
     companion object {
         private const val REQUEST_OPEN = 41
-        private const val MAX_CONFIG_CHARS = 2 * 1024 * 1024
+        private const val MAX_CONFIG_BYTES = 2 * 1024 * 1024
+        private val BG = Color.rgb(13, 17, 25)
+        private val CARD = Color.rgb(25, 32, 44)
+        private val CARD_ACTIVE = Color.rgb(24, 48, 57)
+        private val CARD_LIGHT = Color.rgb(42, 52, 68)
+        private val TEXT = Color.rgb(238, 243, 250)
+        private val MUTED = Color.rgb(151, 164, 181)
+        private val ACCENT = Color.rgb(69, 211, 170)
+        private val SUCCESS = Color.rgb(83, 218, 164)
+        private val ERROR = Color.rgb(255, 115, 115)
+        private val DANGER = Color.rgb(255, 150, 150)
+        private val DANGER_BG = Color.rgb(75, 38, 46)
     }
 }
