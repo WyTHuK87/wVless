@@ -23,6 +23,15 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import com.github.kr328.clash.common.constants.Intents
+import com.github.kr328.clash.service.ProfileManager
+import com.github.kr328.clash.service.TunService
+import com.github.kr328.clash.service.model.AccessControlMode
+import com.github.kr328.clash.service.model.Profile
+import com.github.kr328.clash.service.store.ServiceStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import java.util.UUID
 import org.yaml.snakeyaml.LoaderOptions
 import org.yaml.snakeyaml.Yaml
 import org.yaml.snakeyaml.constructor.SafeConstructor
@@ -41,6 +50,7 @@ class MainActivity : Activity() {
 
     private val profileDir: File by lazy { File(filesDir, "profiles").apply { mkdirs() } }
     private val prefs by lazy { getSharedPreferences("wyt_mihomo", MODE_PRIVATE) }
+    private val upstreamProfiles by lazy { ProfileManager(applicationContext) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -89,7 +99,7 @@ class MainActivity : Activity() {
         page.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
 
         page.addView(label(
-            "Импорт YAML, VPN-служба и запуск Mihomo Core реализованы. Фактическое подключение проверяй по уведомлению службы и доступности сети.",
+            "Профили передаются в оригинальный менеджер ClashMetaForAndroid. VPN работает через штатную TunService и Mihomo Core.",
             11f, MUTED
         ).apply { setPadding(0, dp(12), 0, 0) })
         setContentView(page)
@@ -102,19 +112,70 @@ class MainActivity : Activity() {
     }
 
     private fun startVpnService() {
-        val intent = Intent(this, MihomoVpnService::class.java).apply { action = MihomoVpnService.ACTION_START }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent) else startService(intent)
-        Toast.makeText(this, "Запрос на запуск VPN отправлен. Состояние смотри в уведомлении.", Toast.LENGTH_LONG).show()
+        val file = selectedProfile
+        if (file == null || !file.isFile) {
+            Toast.makeText(this, "Сначала выбери YAML-профиль", Toast.LENGTH_LONG).show()
+            return
+        }
+
+        Thread(name = "wyt-profile-prepare") {
+            try {
+                runBlocking(Dispatchers.IO) {
+                    val mappingKey = "upstream_profile_${file.name}"
+                    prefs.getString(mappingKey, null)?.let { previous ->
+                        runCatching { upstreamProfiles.delete(UUID.fromString(previous)) }
+                    }
+
+                    val uuid = upstreamProfiles.create(Profile.Type.File, file.nameWithoutExtension, "")
+                    val config = File(filesDir, "pending/$uuid/config.yaml")
+                    check(config.parentFile?.isDirectory == true) { "Не создан каталог профиля Mihomo" }
+                    config.writeText(file.readText(Charsets.UTF_8), Charsets.UTF_8)
+
+                    upstreamProfiles.commit(uuid)
+                    val imported = upstreamProfiles.queryByUUID(uuid)
+                        ?: error("Mihomo не сохранил импортированный профиль")
+                    upstreamProfiles.setActive(imported)
+
+                    val selected = selectedPackages()
+                    ServiceStore(this@MainActivity).apply {
+                        accessControlPackages = selected
+                        accessControlMode = if (selected.isEmpty()) {
+                            AccessControlMode.AcceptAll
+                        } else {
+                            AccessControlMode.AcceptSelected
+                        }
+                    }
+                    prefs.edit().putString(mappingKey, uuid.toString()).apply()
+                }
+
+                val service = Intent(this, TunService::class.java)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    startForegroundService(service)
+                } else {
+                    startService(service)
+                }
+                runOnUiThread {
+                    Toast.makeText(
+                        this,
+                        "Профиль передан оригинальной VPN-службе Mihomo",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    Toast.makeText(
+                        this,
+                        "Не удалось подготовить профиль: ${e.message}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }.start()
     }
 
     private fun stopVpnService() {
-        val stopped = stopService(Intent(this, MihomoVpnService::class.java))
-        val message = if (stopped) {
-            "Команда остановки отправлена службе"
-        } else {
-            "Служба уже остановлена или ещё запускается"
-        }
-        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+        sendBroadcast(Intent(Intents.ACTION_CLASH_REQUEST_STOP).setPackage(packageName))
+        Toast.makeText(this, "Команда остановки передана VPN-службе Mihomo", Toast.LENGTH_LONG).show()
     }
     private data class LaunchableApp(
         val packageName: String,
@@ -432,8 +493,19 @@ class MainActivity : Activity() {
 
     private fun deleteProfile(file: File) {
         file.delete()
+        val mappingKey = "upstream_profile_${file.name}"
+        val upstreamId = prefs.getString(mappingKey, null)
+        prefs.edit().remove(mappingKey).remove("selected_profile").apply()
+        if (upstreamId != null) {
+            Thread(name = "wyt-profile-delete") {
+                runCatching {
+                    runBlocking(Dispatchers.IO) {
+                        upstreamProfiles.delete(UUID.fromString(upstreamId))
+                    }
+                }
+            }.start()
+        }
         selectedProfile = null
-        prefs.edit().remove("selected_profile").apply()
         refreshProfiles()
         Toast.makeText(this, "Профиль удалён", Toast.LENGTH_SHORT).show()
     }
