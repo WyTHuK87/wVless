@@ -20,14 +20,15 @@ Android-приложение для локального управления к
 - исходный Android core подключён как Git submodule в `vendor/ClashMetaForAndroid`;
 - submodule зафиксирован на конкретном upstream commit;
 - Go Mihomo собирается штатным Android Gradle plugin проекта, через CGo/NDK и CMake;
-- Kotlin использует оригинальные `Clash` / JNI `Bridge` API;
-- TUN descriptor передаётся в оригинальный native TUN bridge, вместе с callbacks `VpnService.protect()` и socket UID lookup;
-- остановка вызывает оригинальный `Clash.stopTun()`, а не завершает процесс принудительно.
+- подключён оригинальный модуль `service` со штатными `ProfileManager`, `ClashService` и `TunService`;
+- импортированный YAML передаётся в оригинальный менеджер профилей и проходит upstream-проверку;
+- VPN запускается штатным `TunService`, который управляет Android `VpnService`, TUN descriptor, callbacks `protect()` и socket UID lookup;
+- остановка передаётся оригинальному механизму `ACTION_CLASH_REQUEST_STOP`;
+- пользовательский экран WyT остаётся отдельным и не заменяется интерфейсом ClashMetaForAndroid.
 
-`MihomoVpnService` сохраняет интерфейс WyT и импорт профилей, но использует upstream core.
-Уведомление подтверждает только передачу запроса TUN ядру. Оно не доказывает доступность
-прокси-серверов или прохождение пользовательского трафика. Для этого нужны сборка,
-проверка на устройстве и сетевые тесты.
+Уведомление и успешный запуск службы сами по себе не доказывают доступность прокси-серверов
+или прохождение пользовательского трафика. Для этого нужны успешная сборка, проверка на
+Android-устройстве и сетевые тесты.
 
 ## Сборка
 
