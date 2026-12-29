@@ -1,0 +1,45 @@
+name: WyT Mihomo Android
+
+on:
+  push:
+    branches: [main, mihomo-client]
+    paths:
+      - "mihomo-android/**"
+      - ".github/workflows/mihomo-android.yml"
+  pull_request:
+    paths:
+      - "mihomo-android/**"
+      - ".github/workflows/mihomo-android.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.13"
+
+      - name: Build debug APK
+        run: gradle -p mihomo-android :app:assembleDebug --stacktrace
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: wyt-mihomo-debug
+          path: mihomo-android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
