@@ -3,6 +3,7 @@ package app.wyt.mihomo
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.NotificationManager
 import android.content.Intent
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -18,6 +19,7 @@ import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.Gravity
@@ -172,7 +174,58 @@ class MainActivity : Activity() {
             )
             return
         }
+        if (!notificationsCanAppear()) {
+            showNotificationSettingsDialog()
+            setConnectionState("Включи уведомления WyT Mihomo в настройках Android", false)
+            return
+        }
         requestVpnPermission()
+    }
+
+    private fun notificationsCanAppear(): Boolean {
+        val manager = getSystemService(NotificationManager::class.java)
+        if (!manager.areNotificationsEnabled()) return false
+        if (Build.VERSION.SDK_INT >= 26) {
+            val channel = manager.getNotificationChannel("clash_status_channel")
+            if (channel != null && channel.importance == NotificationManager.IMPORTANCE_NONE) {
+                return false
+            }
+        }
+        return true
+    }
+
+    private fun showNotificationSettingsDialog() {
+        AlertDialog.Builder(this)
+            .setTitle("Уведомления отключены")
+            .setMessage("Android скрывает уведомление VPN, пока уведомления приложения или канал Clash не разрешены. Включи их, затем снова нажми «Подключить».")
+            .setNegativeButton("Не сейчас", null)
+            .setPositiveButton("Настройки") { _, _ ->
+                val manager = getSystemService(NotificationManager::class.java)
+                val channel = if (Build.VERSION.SDK_INT >= 26) {
+                    manager.getNotificationChannel("clash_status_channel")
+                } else null
+                val settingsIntent = if (
+                    Build.VERSION.SDK_INT >= 26 &&
+                    channel != null &&
+                    channel.importance == NotificationManager.IMPORTANCE_NONE
+                ) {
+                    Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                        .putExtra(Settings.EXTRA_CHANNEL_ID, "clash_status_channel")
+                } else if (Build.VERSION.SDK_INT >= 26) {
+                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                } else {
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+                }
+                runCatching { startActivity(settingsIntent) }
+                    .onFailure {
+                        startActivity(
+                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+                        )
+                    }
+            }
+            .show()
     }
 
     private fun requestVpnPermission() {
@@ -190,14 +243,12 @@ class MainActivity : Activity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == REQUEST_NOTIFICATIONS) {
             val granted = grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
-            if (!granted) {
-                Toast.makeText(
-                    this,
-                    "Уведомления запрещены. VPN можно запустить, но его уведомление может быть скрыто из шторки.",
-                    Toast.LENGTH_LONG
-                ).show()
+            if (granted && notificationsCanAppear()) {
+                requestVpnPermission()
+            } else {
+                setConnectionState("Разреши уведомления, чтобы VPN отображался в шторке", false)
+                showNotificationSettingsDialog()
             }
-            requestVpnPermission()
         }
     }
 
