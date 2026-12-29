@@ -121,7 +121,16 @@ def filter_working_links(links: list[str]) -> list[str]:
     downloader = BinaryDownloader(ROOT)
     downloader.ensure_all()
 
-    parsed = [p for p in (parse_uri(uri) for uri in to_test) if p]
+    tag_to_link: dict[str, str] = {}
+    parsed = []
+    for uri in to_test:
+        p = parse_uri(uri)
+        if p:
+            parsed.append(p)
+            tag = getattr(p, "tag", None) or getattr(p, "name", None) or getattr(p, "remark", None)
+            if tag:
+                tag_to_link[tag] = uri
+
     if not parsed:
         print("[warn] Нет валидных конфигураций для реальной проверки")
         return [link for link, _ in alive]
@@ -132,7 +141,14 @@ def filter_working_links(links: list[str]) -> list[str]:
     )
     results = tester.test_uris(parsed, timeout=REAL_TEST_TIMEOUT)
 
-    working = [r["tag"] for r in results if r.get("status") == "success"]
+    working = []
+    for r in results:
+        if r.get("status") == "success":
+            tag = r.get("tag")
+            link = tag_to_link.get(tag)
+            if link:
+                working.append(link)
+
     print(f"[test] Реально рабочих: {len(working)} / {len(parsed)}")
     return working if working else [link for link, _ in alive]
 
