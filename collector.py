@@ -86,7 +86,8 @@ def tcp_ping(link: str, timeout: float = TCP_TIMEOUT) -> tuple[str, bool, float]
 
 
 def filter_working_links(links: list[str]) -> list[str]:
-    """Сначала TCP-отсев, затем реальная проверка топ-200 через python-v2ray (таймаут 60с)."""
+    """TCP-отсев, реальная проверка топ-200. Сохраняем только TCP-живые:
+    реально проверенные — в начале, остальные TCP-живые — после них."""
     if not links:
         return []
 
@@ -104,19 +105,22 @@ def filter_working_links(links: list[str]) -> list[str]:
     if not alive:
         return []
 
+    alive_links = [link for link, _ in alive]
+
     # --- 2. Сортировка по TCP RTT, берём первые MAX_REAL_TEST ---
     alive.sort(key=lambda x: x[1])
     to_test = [link for link, _ in alive[:MAX_REAL_TEST]]
     print(f"[test] Отправляю на реальную проверку {len(to_test)} лучших ссылок (таймаут {REAL_TEST_TIMEOUT}с)...")
 
     # --- 3. Реальная проверка через python-v2ray ---
+    working: list[str] = []
     try:
         from python_v2ray.config_parser import parse_uri
         from python_v2ray.downloader import BinaryDownloader
         from python_v2ray.tester import ConnectionTester
     except ImportError:
-        print("[warn] python-v2ray не установлен, возвращаю TCP-живые ссылки")
-        return [link for link, _ in alive]
+        print("[warn] python-v2ray не установлен, реальная проверка пропущена")
+        return alive_links
 
     downloader = BinaryDownloader(ROOT)
     downloader.ensure_all()
@@ -131,26 +135,26 @@ def filter_working_links(links: list[str]) -> list[str]:
             if tag:
                 tag_to_link[tag] = uri
 
-    if not parsed:
-        print("[warn] Нет валидных конфигураций для реальной проверки")
-        return [link for link, _ in alive]
-
-    tester = ConnectionTester(
-        vendor_path=str(ROOT / "vendor"),
-        core_engine_path=str(ROOT / "core_engine"),
-    )
-    results = tester.test_uris(parsed, timeout=REAL_TEST_TIMEOUT)
-
-    working = []
-    for r in results:
-        if r.get("status") == "success":
-            tag = r.get("tag")
-            link = tag_to_link.get(tag)
-            if link:
-                working.append(link)
+    if parsed:
+        tester = ConnectionTester(
+            vendor_path=str(ROOT / "vendor"),
+            core_engine_path=str(ROOT / "core_engine"),
+        )
+        results = tester.test_uris(parsed, timeout=REAL_TEST_TIMEOUT)
+        for r in results:
+            if r.get("status") == "success":
+                tag = r.get("tag")
+                link = tag_to_link.get(tag)
+                if link:
+                    working.append(link)
 
     print(f"[test] Реально рабочих: {len(working)} / {len(parsed)}")
-    return working if working else [link for link, _ in alive]
+
+    # --- 4. Итог: реально проверенные в начале, остальные TCP-живые после ---
+    working_set = set(working)
+    rest_alive = [link for link in alive_links if link not in working_set]
+    result = list(dict.fromkeys(working + rest_alive))
+    return result
 
 
 def main() -> int:
@@ -177,8 +181,7 @@ def main() -> int:
     )
     print(f"Sources: {len(sources)} | Valid unique links: {len(links)}")
     print(f"Output: {OUTPUT_FILE.relative_to(ROOT)}")
-    return 0
-
+    return 
 
 if __name__ == "__main__":
     sys.exit(main())
