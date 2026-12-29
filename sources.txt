@@ -1,2 +1,5 @@
 # Добавляйте по одному HTTPS URL текстовой подписки на строку.
 # Строки, начинающиеся с #, игнорируются.
+
+https://raw.githubusercontent.com/mehrtat/vless-collector/main/vless.txt
+https://raw.githubusercontent.com/morpheusadam/v2ray-config/main/subs/bundles/vless.txt
