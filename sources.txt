@@ -1,5 +1,19 @@
-# Добавляйте по одному HTTPS URL текстовой подписки на строку.
-# Строки, начинающиеся с #, игнорируются.
+# Обновление каждые 9 минут – 1 час
+https://raw.githubusercontent.com/aneek0/goida-vpn-configs/main/githubmirror/8.txt
+https://raw.githubusercontent.com/zieng2/wl/main/vless_universal.txt
+https://raw.githubusercontent.com/zieng2/wl/main/vless_lite.txt
+https://raw.githubusercontent.com/AirLinkVPN1/AirLinkVPN/main/rkn_white_list
+https://vless.svinakraft.workers.dev/ru.txt
+https://vless.svinakraft.workers.dev/podpiska.txt
+https://vless.svinakraft.workers.dev/Top500.txt
+https://vless.svinakraft.workers.dev/fastest.txt
+https://raw.githubusercontent.com/gfpcom/free-proxy-list/main/list/vless.txt
 
-https://raw.githubusercontent.com/mehrtat/vless-collector/main/vless.txt
-https://raw.githubusercontent.com/morpheusadam/v2ray-config/main/subs/bundles/vless.txt
+# Обновление каждые 3–4 часа
+https://raw.githubusercontent.com/hussaroff/lte-universal-checked/main/whitelist.txt
+https://raw.githubusercontent.com/igareck/vpn-configs-for-russia/main/BLACK_VLESS_RUS.txt
+https://raw.githubusercontent.com/igareck/vpn-configs-for-russia/main/BLACK_VLESS_RUS_mobile.txt
+https://raw.githubusercontent.com/igareck/vpn-configs-for-russia/main/WHITE-CIDR-RU-all.txt
+https://raw.githubusercontent.com/igareck/vpn-configs-for-russia/main/Vless-Reality-White-Lists-Rus-Mobile.txt
+https://raw.githubusercontent.com/igareck/vpn-configs-for-russia/main/WHITE-CIDR-RU-checked.txt
+https://raw.githubusercontent.com/igareck/vpn-configs-for-russia/main/WHITE-SNI-RU-all.txt
