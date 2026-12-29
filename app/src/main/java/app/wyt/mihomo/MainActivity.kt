@@ -180,10 +180,6 @@ class MainActivity : Activity() {
         scroll.addView(content)
         page.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
 
-        page.addView(label(
-            "Профили передаются в оригинальный менеджер ClashMetaForAndroid. VPN работает через штатную TunService и Mihomo Core.",
-            11f, MUTED
-        ).apply { setPadding(0, dp(12), 0, 0) })
         setContentView(page)
         refreshProfiles()
         val filter = IntentFilter().apply {
