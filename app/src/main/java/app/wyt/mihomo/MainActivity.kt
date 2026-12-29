@@ -108,9 +108,13 @@ class MainActivity : Activity() {
     }
 
     private fun stopVpnService() {
-        val intent = Intent(this, MihomoVpnService::class.java).apply { action = MihomoVpnService.ACTION_STOP }
-        startService(intent)
-        Toast.makeText(this, "VpnService остановлена", Toast.LENGTH_SHORT).show()
+        val stopped = stopService(Intent(this, MihomoVpnService::class.java))
+        val message = if (stopped) {
+            "Команда остановки отправлена службе"
+        } else {
+            "Служба уже остановлена или ещё запускается"
+        }
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
     }
     private data class LaunchableApp(
         val packageName: String,
