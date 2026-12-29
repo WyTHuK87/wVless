@@ -1,7 +1,7 @@
 name: WyT Mihomo Config Android
 on:
   push:
-    branches: [main]
+    branches: [main, mihomo-core]
   workflow_dispatch:
 permissions:
   contents: read
@@ -14,6 +14,22 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+      - name: Build Mihomo core
+        working-directory: core
+        run: |
+          go mod tidy
+          go get golang.org/x/mobile/bind@latest
+          go install golang.org/x/mobile/cmd/gomobile golang.org/x/mobile/cmd/gobind
+          export PATH="$PATH:$(go env GOPATH)/bin"
+          mkdir -p ../app/libs
+          gomobile bind -target=android/arm64,android/arm -androidapi 24 \
+            -javapkg=app.wyt -tags with_gvisor -trimpath \
+            -ldflags="-s -w -extldflags=-Wl,-z,max-page-size=16384" \
+            -o ../app/libs/core.aar .
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.13"
