@@ -108,7 +108,7 @@ class MihomoVpnService : VpnService() {
             }
 
             getSystemService(NotificationManager::class.java)
-                .notify(NOTIFICATION_ID, notification("Подключено"))
+                .notify(NOTIFICATION_ID, notification("Core запущен; сеть не проверена"))
         } catch (e: Exception) {
             if (coreStartAttempted) runCatching { Core.stop() }
             main.post {
