@@ -45,18 +45,18 @@ jobs:
         run: |
           python3 - <<'PY'
           from pathlib import Path
+
           path = Path("vendor/ClashMetaForAndroid/service/src/main/java/com/github/kr328/clash/service/TunService.kt")
           source = path.read_text()
-          anchor = """    override fun onDestroy() {
-"""
+          anchor = "    override fun onDestroy() {"
           patch = """    override fun onRevoke() {
-          reason = "VPN permission revoked"
-          TunModule.requestStop()
-          stopSelf()
-          super.onRevoke()
-      }
+              reason = "VPN permission revoked"
+              TunModule.requestStop()
+              stopSelf()
+              super.onRevoke()
+          }
 
-"""
+          """
           if "override fun onRevoke()" not in source:
               if source.count(anchor) != 1:
                   raise SystemExit("Cannot safely locate TunService.onDestroy()")
