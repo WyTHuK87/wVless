@@ -515,7 +515,13 @@ class MainActivity : Activity() {
                 .trim()
                 .take(48)
                 .ifBlank { "Профиль" }
-            val target = File(profileDir, "profile_${System.currentTimeMillis()}.yaml")
+            val baseFileName = sourceName
+            var target = File(profileDir, "$baseFileName.yaml")
+            var suffix = 2
+            while (target.exists()) {
+                target = File(profileDir, "$baseFileName ($suffix).yaml")
+                suffix++
+            }
             target.writeText(yamlText, Charsets.UTF_8)
             prefs.edit().putString("selected_profile", target.name).apply()
             selectedProfile = target
