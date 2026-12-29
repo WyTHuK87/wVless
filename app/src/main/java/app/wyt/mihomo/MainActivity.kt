@@ -61,6 +61,7 @@ class MainActivity : Activity() {
     private lateinit var connectionStatus: TextView
     private lateinit var logOutput: TextView
     private var serviceReceiverRegistered = false
+    @Volatile private var launchableAppsCache: List<LaunchableApp>? = null
 
     private val serviceReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -356,7 +357,6 @@ class MainActivity : Activity() {
     }
 
     private fun showAppPicker() {
-        val apps = loadLaunchableApps()
         val workingSelection = selectedPackages()
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -376,6 +376,17 @@ class MainActivity : Activity() {
             setPadding(0, dp(10), 0, dp(8))
         }
         root.addView(counter)
+        val loading = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(12), 0, dp(12))
+        }
+        val spinner = ProgressBar(this)
+        loading.addView(spinner, LinearLayout.LayoutParams(dp(24), dp(24)).apply {
+            marginEnd = dp(10)
+        })
+        loading.addView(label("Загружаю приложения…", 13f, MUTED))
+        root.addView(loading)
         val rows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val scroll = ScrollView(this).apply {
             isFillViewport = true
@@ -383,7 +394,11 @@ class MainActivity : Activity() {
         }
         root.addView(scroll, LinearLayout.LayoutParams(-1, dp(390)))
 
+        var apps: List<LaunchableApp> = emptyList()
+        var appsLoaded = false
+
         fun renderRows(query: String) {
+            if (!appsLoaded) return
             rows.removeAllViews()
             val filtered = apps.filter {
                 it.title.contains(query, ignoreCase = true) ||
@@ -393,6 +408,7 @@ class MainActivity : Activity() {
                 rows.addView(label("Приложения не найдены", 13f, MUTED).apply {
                     setPadding(dp(4), dp(18), dp(4), dp(18))
                 })
+                return
             }
             filtered.forEach { app ->
                 val row = LinearLayout(this).apply {
@@ -425,8 +441,8 @@ class MainActivity : Activity() {
                 row.addView(check)
                 row.setOnClickListener { check.isChecked = !check.isChecked }
                 rows.addView(row)
-                val divider = View(this).apply { setBackgroundColor(CARD_LIGHT) }
-                rows.addView(divider, LinearLayout.LayoutParams(-1, dp(1)))
+                rows.addView(View(this).apply { setBackgroundColor(CARD_LIGHT) },
+                    LinearLayout.LayoutParams(-1, dp(1)))
             }
         }
 
@@ -437,7 +453,6 @@ class MainActivity : Activity() {
             }
             override fun afterTextChanged(s: Editable?) = Unit
         })
-        renderRows("")
 
         val dialog = AlertDialog.Builder(this)
             .setTitle("Выбор приложений")
@@ -450,6 +465,19 @@ class MainActivity : Activity() {
             }
             .create()
         dialog.show()
+
+        Thread({
+            val loaded = launchableAppsCache ?: synchronized(this) {
+                launchableAppsCache ?: loadLaunchableApps().also { launchableAppsCache = it }
+            }
+            runOnUiThread {
+                if (!dialog.isShowing) return@runOnUiThread
+                apps = loaded
+                appsLoaded = true
+                loading.visibility = View.GONE
+                renderRows(search.text?.toString().orEmpty())
+            }
+        }, "wyt-app-list-loader").start()
     }
 
     private fun openPicker() {
