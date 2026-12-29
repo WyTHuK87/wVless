@@ -26,7 +26,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: "1.24"
-          cache: false
+          cache: true
 
       - name: Install Android SDK packages
         run: |
@@ -41,9 +41,10 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.10.2"
+          cache-read-only: false
 
       - name: Build original Mihomo Android core and WyT APK
-        run: gradle :app:assembleAlphaDebug --stacktrace
+        run: gradle :app:assembleAlphaDebug --build-cache --stacktrace
 
       - uses: actions/upload-artifact@v4
         with:
