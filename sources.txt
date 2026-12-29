@@ -3,3 +3,8 @@
 
 https://raw.githubusercontent.com/mehrtat/vless-collector/main/vless.txt
 https://raw.githubusercontent.com/morpheusadam/v2ray-config/main/subs/bundles/vless.txt
+
+# Added 2026-12-29; source feeds recently updated
+https://raw.githubusercontent.com/splatedk-web/vless-splate-configs-country/refs/heads/main/subscriptions/only_vless.txt
+https://raw.githubusercontent.com/splatedk-web/vless-splate-configs-country/refs/heads/main/subscriptions/whitelist.txt
+https://raw.githubusercontent.com/Idolvpn/Automate-V2ray-Config-Collector/main/configs/vless.txt
