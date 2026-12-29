@@ -6,6 +6,8 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.net.VpnService
+import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
@@ -55,6 +57,13 @@ class MainActivity : Activity() {
 
         val import = actionButton("＋  Импорт YAML", ACCENT) { openPicker() }
         page.addView(import, matchWrap())
+        val vpnActions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(8), 0, 0)
+        }
+        vpnActions.addView(actionButton("Запустить VpnService", CARD_LIGHT) { requestVpnService() }, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(8) })
+        vpnActions.addView(actionButton("Остановить", DANGER_BG, DANGER) { stopVpnService() }, LinearLayout.LayoutParams(0, dp(48), 1f))
+        page.addView(vpnActions, matchWrap())
         page.addView(label("МОИ ПРОФИЛИ", 11f, MUTED, true).apply {
             letterSpacing = 0.12f
             setPadding(0, dp(22), 0, dp(10))
@@ -70,13 +79,29 @@ class MainActivity : Activity() {
         page.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
 
         page.addView(label(
-            "Локальный менеджер профилей. Подключение и сетевой трафик не запускаются.",
+            "VpnService и системное разрешение подключены. Движок Mihomo и передача трафика пока не интегрированы.",
             11f, MUTED
         ).apply { setPadding(0, dp(12), 0, 0) })
         setContentView(page)
         refreshProfiles()
     }
 
+    private fun requestVpnService() {
+        val consent = VpnService.prepare(this)
+        if (consent != null) startActivityForResult(consent, REQUEST_VPN) else startVpnService()
+    }
+
+    private fun startVpnService() {
+        val intent = Intent(this, MihomoVpnService::class.java).apply { action = MihomoVpnService.ACTION_START }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent) else startService(intent)
+        Toast.makeText(this, "VpnService запущена. Туннель пока не подключён.", Toast.LENGTH_LONG).show()
+    }
+
+    private fun stopVpnService() {
+        val intent = Intent(this, MihomoVpnService::class.java).apply { action = MihomoVpnService.ACTION_STOP }
+        startService(intent)
+        Toast.makeText(this, "VpnService остановлена", Toast.LENGTH_SHORT).show()
+    }
     private fun openPicker() {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
@@ -88,6 +113,11 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated in Android API")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_VPN) {
+            if (resultCode == RESULT_OK) startVpnService()
+            else Toast.makeText(this, "Разрешение VPN не выдано", Toast.LENGTH_SHORT).show()
+            return
+        }
         if (requestCode != REQUEST_OPEN || resultCode != RESULT_OK) return
         val uri: Uri = data?.data ?: return
         try {
@@ -331,6 +361,7 @@ class MainActivity : Activity() {
 
     companion object {
         private const val REQUEST_OPEN = 41
+        private const val REQUEST_VPN = 42
         private const val MAX_CONFIG_BYTES = 2 * 1024 * 1024
         private val BG = Color.rgb(13, 17, 25)
         private val CARD = Color.rgb(25, 32, 44)
