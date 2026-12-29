@@ -127,8 +127,6 @@ class MainActivity : Activity() {
         profileList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         detailPanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         content.addView(profileList)
-        content.addView(detailPanel)
-        content.addView(logcatCard())
         scroll.addView(content)
         page.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
 
