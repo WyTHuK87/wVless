@@ -131,7 +131,7 @@ class MainActivity : Activity() {
             minWidth = 0
             minHeight = 0
             setPadding(0, 0, 0, 0)
-            setCompoundDrawables(null, powerIconDrawable(), null, null)
+            setCompoundDrawablesWithIntrinsicBounds(null, powerIconDrawable(), null, null)
             background = oval(if (isVpnConnected) DANGER_BG else ACCENT)
             elevation = dp(5).toFloat()
             contentDescription = if (isVpnConnected) "Отключить VPN" else "Подключить VPN"
