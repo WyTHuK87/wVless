@@ -13,24 +13,44 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: update-vless-catalog
+  cancel-in-progress: false
+
 jobs:
   update:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
+      - name: Cache python-v2ray binaries
+        uses: actions/cache@v4
+        with:
+          path: |
+            vendor/
+            core_engine/
+          key: v2ray-binaries-${{ runner.os }}
+
+      - name: Install python-v2ray
+        run: pip install python-v2ray
+
       - name: Build catalog
         run: python collector.py
 
       - name: Commit result
         run: |
-          mkdir -p dist
+          if [ ! -f dist/vless.txt ]; then
+            echo "ERROR: dist/vless.txt не создан collector.py"
+            exit 1
+          fi
           git add dist/vless.txt
           if git diff --cached --quiet; then
             echo "No catalog changes."
@@ -39,4 +59,5 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -m "Update VLESS catalog"
+          git pull --rebase origin "${{ github.ref_name }}"
           git push
