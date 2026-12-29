@@ -13,13 +13,21 @@ import android.content.ClipData
 import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
 import android.graphics.Color
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.net.VpnService
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.Bundle
 import android.provider.Settings
+import android.provider.OpenableColumns
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.Gravity
@@ -115,15 +123,15 @@ class MainActivity : Activity() {
             setPadding(0, dp(4), 0, dp(12))
         }
         vpnToggleButton = Button(this).apply {
-            text = "⏻"
-            textSize = 42f
+            text = ""
             isAllCaps = false
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
             includeFontPadding = false
             minWidth = 0
             minHeight = 0
-            setPadding(0, 0, 0, dp(5))
+            setPadding(0, 0, 0, 0)
+            setCompoundDrawables(null, powerIconDrawable(), null, null)
             background = oval(if (isVpnConnected) DANGER_BG else ACCENT)
             elevation = dp(5).toFloat()
             contentDescription = if (isVpnConnected) "Отключить VPN" else "Подключить VPN"
@@ -396,7 +404,22 @@ class MainActivity : Activity() {
     private fun stopVpnService() {
         setConnectionState("Остановка VPN…", true)
         sendBroadcast(Intent(Intents.ACTION_CLASH_REQUEST_STOP).setPackage(packageName))
-        Toast.makeText(this, "Команда остановки передана VPN-службе Mihomo", Toast.LENGTH_LONG).show()
+
+        // Fallback на случай, если внутренний stop-broadcast не дошёл до CloseModule.
+        Handler(Looper.getMainLooper()).postDelayed({
+            if (isVpnBusy && isVpnConnected) {
+                stopService(Intent(this, TunService::class.java))
+                Handler(Looper.getMainLooper()).postDelayed({
+                    if (isVpnBusy) {
+                        isVpnConnected = false
+                        prefs.edit().putBoolean("vpn_connected", false).apply()
+                        setConnectionState("VPN остановлен", false)
+                    }
+                }, 2500)
+            }
+        }, 2500)
+
+        Toast.makeText(this, "Остановка VPN запрошена", Toast.LENGTH_SHORT).show()
     }
     private data class LaunchableApp(
         val packageName: String,
@@ -581,8 +604,9 @@ class MainActivity : Activity() {
             require(bytes.size <= MAX_CONFIG_BYTES) { "Файл больше 2 МБ" }
             val yamlText = bytes.toString(Charsets.UTF_8)
             val parsed = parseConfig(yamlText)
-            val sourceName = (uri.lastPathSegment ?: "profile")
-                .substringAfterLast('/')
+            val displayName = queryDisplayName(uri)
+            val sourceName = (displayName
+                ?: Uri.decode(uri.lastPathSegment ?: "profile").substringAfterLast('/'))
                 .substringBeforeLast('.', "profile")
                 .replace(Regex("[^A-Za-zА-Яа-яЁё0-9 _.-]"), "_")
                 .trim()
@@ -603,6 +627,42 @@ class MainActivity : Activity() {
         } catch (e: Exception) {
             showImportError(e)
         }
+    }
+
+    private fun queryDisplayName(uri: Uri): String? {
+        return contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (index >= 0) cursor.getString(index)?.takeIf { it.isNotBlank() } else null
+                } else null
+            }
+    }
+
+    private fun powerIconDrawable(): Drawable = object : Drawable() {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.STROKE
+            strokeWidth = dp(4).toFloat()
+            strokeCap = Paint.Cap.ROUND
+        }
+
+        override fun draw(canvas: Canvas) {
+            val b = bounds
+            val side = minOf(b.width(), b.height()).toFloat()
+            val cx = b.exactCenterX()
+            val cy = b.exactCenterY()
+            val radius = side * 0.34f
+            canvas.drawArc(RectF(cx - radius, cy - radius, cx + radius, cy + radius), 135f, 270f, false, paint)
+            canvas.drawLine(cx, cy - side * 0.43f, cx, cy + side * 0.02f, paint)
+        }
+
+        override fun setAlpha(alpha: Int) { paint.alpha = alpha }
+        override fun setColorFilter(colorFilter: android.graphics.ColorFilter?) { paint.colorFilter = colorFilter }
+        @Deprecated("Deprecated in Android API")
+        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+        override fun getIntrinsicWidth(): Int = dp(44)
+        override fun getIntrinsicHeight(): Int = dp(44)
     }
 
     private fun parseConfig(text: String): Map<*, *> {
