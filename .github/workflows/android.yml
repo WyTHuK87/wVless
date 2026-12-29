@@ -13,6 +13,9 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: "1"
+      JAVA_TOOL_OPTIONS: "-XX:ActiveProcessorCount=2"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -43,11 +46,11 @@ jobs:
           gradle-version: "8.10.2"
           cache-read-only: false
 
-      - name: Build original Mihomo Android core and WyT APK
-        run: gradle :app:assembleAlphaDebug --build-cache --stacktrace
+      - name: Build signed-config Release APK (debug signing)
+        run: gradle :app:assembleAlphaRelease --no-daemon --max-workers=1 --build-cache --stacktrace
 
       - uses: actions/upload-artifact@v4
         with:
-          name: wyt-mihomo-alpha-debug
-          path: app/build/outputs/apk/alpha/debug/*.apk
+          name: wyt-mihomo-alpha-release
+          path: app/build/outputs/apk/alpha/release/*.apk
           if-no-files-found: error
