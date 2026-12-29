@@ -1,5 +1,6 @@
 package app.wyt.mihomo
 
+import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
@@ -8,6 +9,7 @@ import android.content.Context
 import android.content.IntentFilter
 import android.content.ClipboardManager
 import android.content.ClipData
+import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
 import android.graphics.Color
 import android.graphics.Typeface
@@ -160,9 +162,43 @@ class MainActivity : Activity() {
     }
 
     private fun requestVpnService() {
-        setConnectionState("Ожидание разрешения Android…", true)
+        setConnectionState("Проверка разрешений Android…", true)
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(
+                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                REQUEST_NOTIFICATIONS
+            )
+            return
+        }
+        requestVpnPermission()
+    }
+
+    private fun requestVpnPermission() {
+        setConnectionState("Ожидание разрешения VPN…", true)
         val consent = VpnService.prepare(this)
         if (consent != null) startActivityForResult(consent, REQUEST_VPN) else startVpnService()
+    }
+
+    @Deprecated("Deprecated in Android API")
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQUEST_NOTIFICATIONS) {
+            val granted = grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                Toast.makeText(
+                    this,
+                    "Уведомления запрещены. VPN можно запустить, но его уведомление может быть скрыто из шторки.",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+            requestVpnPermission()
+        }
     }
 
     private fun startVpnService() {
@@ -688,6 +724,7 @@ class MainActivity : Activity() {
     companion object {
         private const val REQUEST_OPEN = 41
         private const val REQUEST_VPN = 42
+        private const val REQUEST_NOTIFICATIONS = 43
         private const val MAX_CONFIG_BYTES = 2 * 1024 * 1024
         private val BG = Color.rgb(13, 17, 25)
         private val CARD = Color.rgb(25, 32, 44)
